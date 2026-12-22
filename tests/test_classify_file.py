@@ -1,7 +1,9 @@
 """Tests for classification by file content and by archive contents."""
 
+import shutil
 import tempfile
 import unittest
+import uuid
 import zipfile
 from pathlib import Path
 from unittest import mock
@@ -142,6 +144,19 @@ class ClassifyFileTests(unittest.TestCase):
             "knulli_webdrop.classify.archives.inner_names", return_value=["Game.gb"]
         ):
             self.assert_decision(Path("x.7z"), "gb", "probable")
+
+    def test_zip_with_staging_suffix_is_inspected(self):
+        source = self.make_zip("Game.zip", [("Game.nes", b"data")])
+        part = self.dir / f"{uuid.uuid4()}.part"
+        shutil.copyfile(source, part)
+        decision = self.classifier.classify_file(part, name="Game.zip")
+        self.assertEqual((decision.system, decision.confidence), ("nes", "certain"))
+        with mock.patch(
+            "knulli_webdrop.classify.archives.inner_names", return_value=["Game.gb"]
+        ) as inner_names:
+            decision = self.classifier.classify_file(Path("abc.part"), name="Game.7z")
+        self.assertEqual((decision.system, decision.confidence), ("gb", "probable"))
+        inner_names.assert_called_once_with(Path("abc.part"), "7z")
 
 
 if __name__ == "__main__":

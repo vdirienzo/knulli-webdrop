@@ -15,12 +15,18 @@ class ArchiveError(Exception):
     """The archive cannot be listed; its message is shown to the user, in Spanish."""
 
 
-def inner_names(path: Path) -> list[str]:
-    """Return the base names of the files inside a .zip or .7z archive."""
-    suffix = path.suffix.lower()
-    if suffix == ".zip":
+def inner_names(path: Path, kind: str | None = None) -> list[str]:
+    """Return the base names of the files inside a .zip or .7z archive.
+
+    `kind` names the container ("zip" or "7z", with or without a leading dot)
+    when `path` has no telling suffix, as with a staging temp file; without it
+    the container is taken from the suffix of `path`.
+    """
+    source = path.suffix if kind is None else kind
+    container = source.lower().lstrip(".")
+    if container == "zip":
         return _zip_names(path)
-    if suffix == ".7z":
+    if container == "7z":
         return _seven_zip_names(path)
     raise ArchiveError("No es un archivo comprimido.")
 

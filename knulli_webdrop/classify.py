@@ -177,7 +177,7 @@ class Classifier:
         ext = extension(name)
         if ext in ARCHIVE_EXTENSIONS:
             try:
-                names = archives.inner_names(path)
+                names = archives.inner_names(path, ext)
             except archives.ArchiveError as exc:
                 return Decision(None, "unknown", str(exc), base.candidates, ext=ext)
             if ext == "zip":

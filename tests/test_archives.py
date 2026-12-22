@@ -129,6 +129,15 @@ class ZipListingTests(unittest.TestCase):
         with self.assertRaisesRegex(ArchiveError, "No es un archivo comprimido"):
             inner_names(path)
 
+    def test_inner_names_kind_overrides_suffix(self):
+        path = self.make_zip("data.part", ["Game.nes"])
+        with self.assertRaises(ArchiveError):
+            inner_names(path)
+        self.assertEqual(inner_names(path, "zip"), ["Game.nes"])
+        with mock.patch("shutil.which", return_value=None):
+            with self.assertRaisesRegex(ArchiveError, r"\.7z"):
+                inner_names(Path("x.anything"), "7z")
+
 
 class SevenZipListingTests(unittest.TestCase):
     def test_parse_7z_list(self):
