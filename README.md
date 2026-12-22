@@ -14,7 +14,10 @@ EmulationStation about it, so the new games show up without a rescan.
 - Archives are looked into (`.zip`, `.7z`) without being extracted.
 - You can always override the system, per file, before and after the upload.
 - It starts with the console as a KNULLI user service and has an entry in the
-  Tools menu that shows the address and the token on the screen.
+  Tools menu that opens a full-screen QR code; scan it with the phone camera to
+  open the page, and any button or key returns to EmulationStation. When SDL2
+  is not available it falls back to printing the address and posting it to the
+  EmulationStation message box.
 - It never modifies or deletes a ROM that is already on the console without
   asking: a name conflict is reported and you choose whether to replace it.
 
@@ -181,8 +184,8 @@ http://<console>:8080/?token=<token>
 The token is a random value that the server writes in
 `/userdata/system/tools/knulli-webdrop/token` the first time it starts. Opening
 the address with the token sets the session cookie and redirects to the page;
-without it the page asks for the token. The console shows the same address in
-Tools > KNULLI WebDrop.
+without it the page asks for the token. The console shows the same address as a
+QR code in Tools > KNULLI WebDrop.
 
 ### Dropping files
 
@@ -212,9 +215,14 @@ extension.
 
 ### The Tools entry
 
-Tools > KNULLI WebDrop starts the service when it is not running and shows the
-address and the token on the console screen. It is the quickest way to read the
-token while you are holding the console.
+Tools > KNULLI WebDrop starts the service when it is not running and opens a
+full-screen QR code with the address and the token. Scan it with the phone
+camera to open the page directly; press any button or key to close the screen
+and return to EmulationStation. When the screen cannot be shown (for example
+because SDL2 or the display is not available) the entry falls back to printing
+the two address lines and posting them to the EmulationStation message box, so
+you can still read the token there or in
+`/userdata/system/tools/knulli-webdrop/token`.
 
 ## HTTP API reference
 
@@ -273,8 +281,10 @@ refresh. Anything else answers `404 {"error": "No encontrado."}`.
 
 ```
 knulli_webdrop/        the app: systems, classify, archives, storage, esapi, server, web
+  qr.py                the pure-Python QR code generator (byte mode)
+  qrscreen.py          the full-screen SDL2 QR screen and its command line
 service/knulliwebdrop  the KNULLI user service
-tools/                 the Tools launcher and show_url.py
+tools/                 the Tools launcher and show_url.py (thin launcher for the QR screen)
 assets/                the icon of the app
 install.sh             the installer that runs on the PC
 tests/                 the unittest suite
@@ -310,8 +320,14 @@ starts.
   (`/userdata/system/services/knulliwebdrop status`) and read
   `/userdata/system/logs/knulli-webdrop.log`. Port 8080 has to be free: another
   process on it makes the service fail at start.
-- **The token is lost.** The console shows it in Tools > KNULLI WebDrop, and it
-  is in `/userdata/system/tools/knulli-webdrop/token`.
+- **The token is lost.** The console shows it as a QR code in Tools > KNULLI
+  WebDrop, and it is in `/userdata/system/tools/knulli-webdrop/token`.
+- **The QR screen does not appear.** The entry falls back to the previous
+  behaviour: it prints the two address lines and posts them to the
+  EmulationStation message box (`KNULLI WebDrop` plus the address with the
+  token), so use those lines to open the page. Check
+  `/userdata/system/logs/knulli-webdrop.log` if the service itself is not
+  running; without the service there is no token to show.
 - **The game does not appear in EmulationStation.** The upload succeeded anyway
   (`"es": false` in the answer) when the EmulationStation API did not answer.
   Press "Actualizar lista" on the page, or let EmulationStation refresh its game

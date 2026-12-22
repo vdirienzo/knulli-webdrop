@@ -228,8 +228,8 @@ class RepositoryFileTests(unittest.TestCase):
                 self.assertEqual(node.level, 0, "show_url.py must not use relative imports")
                 modules.add(node.module.split(".")[0])
         self.assertTrue(modules, "show_url.py must import something")
-        self.assertNotIn("knulli_webdrop", modules)
-        self.assertLessEqual(modules, set(sys.stdlib_module_names))
+        self.assertIn("knulli_webdrop", modules)
+        self.assertLessEqual(modules, set(sys.stdlib_module_names) | {"knulli_webdrop"})
 
     def test_readme_is_english_and_documents_install(self):
         text = README.read_text(encoding="utf-8")
@@ -485,7 +485,7 @@ class ShowUrlTests(unittest.TestCase):
 
     def run_show_url(self, es_api):
         return run([sys.executable, str(SHOW_URL), "--state-dir", str(self.state),
-                    "--port", "8080", "--es-api", es_api])
+                    "--port", "8080", "--es-api", es_api, "--print-only"])
 
     def test_prints_the_url_and_posts_it_to_the_message_box(self):
         self.write_token()
