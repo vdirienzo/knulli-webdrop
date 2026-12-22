@@ -1,4 +1,4 @@
-"""Tests for the operations package: service, launcher, installer and README.
+"""Tests for the operations package: launcher, installer and README.
 
 Every test exercises the real files of the repository. Nothing here contacts the
 console: the installer's ssh, rsync and setsid commands are replaced by local
@@ -6,15 +6,14 @@ stubs that record whether they were called.
 """
 
 import ast
+import json
 import os
+import re
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -101,12 +100,11 @@ with open(os.environ["STUB_CURL_LOG"], "a", encoding="utf-8") as handle:
     handle.write(repr(args) + "\\n")
 
 if "--data-binary" in args:
-    sys.stdin.read()
+    body = sys.stdin.read()
+    with open(os.environ["STUB_CURL_BODY"], "a", encoding="utf-8") as handle:
+        handle.write(body + "\\n---\\n")
 
 url = args[-1] if args else ""
-if "%{http_code}" in args:
-    sys.stdout.write(os.environ.get("STUB_POLL_CODE", "200"))
-    sys.exit(0)
 if "addgames" in url and "--fail" in args and os.environ.get("STUB_ADDGAMES_EXIT"):
     sys.exit(int(os.environ["STUB_ADDGAMES_EXIT"]))
 if "removegames" in url and "--fail" in args and os.environ.get("STUB_REMOVEGAMES_EXIT"):
@@ -158,23 +156,54 @@ with open(conf, "w", encoding="utf-8") as handle:
     handle.write("\\n".join(result) + "\\n")
 '''
 
+RSYNC_STUB = '''#!__PYTHON__
+import os
+import shutil
+import sys
 
-class _MessageBoxRecorder(BaseHTTPRequestHandler):
-    """Records what show_url.py posts to the EmulationStation message box."""
+args = sys.argv[1:]
+with open(os.environ["STUB_RSYNC_LOG"], "a", encoding="utf-8") as handle:
+    for arg in args:
+        handle.write("arg:" + arg + "\\n")
+    handle.write("end\\n")
 
-    def do_POST(self):
-        length = int(self.headers.get("Content-Length", "0"))
-        self.server.recorded.append(
-            (self.path, self.headers.get("Content-Type"), self.rfile.read(length))
-        )
-        body = b"ok"
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+dest = os.path.join(
+    os.environ["STUB_ROOT"], "userdata", "system", "tools", "knulli-webdrop"
+)
+os.makedirs(dest, exist_ok=True)
+for arg in args:
+    base = os.path.basename(arg)
+    if base not in ("knulli_webdrop", "tools", "assets") or not os.path.isdir(arg):
+        continue
+    target = os.path.join(dest, base)
+    os.makedirs(target, exist_ok=True)
+    for entry in os.listdir(arg):
+        if entry == "__pycache__" or entry.endswith(".pyc"):
+            continue
+        source = os.path.join(arg, entry)
+        destination = os.path.join(target, entry)
+        if os.path.isdir(source):
+            shutil.copytree(source, destination, dirs_exist_ok=True)
+        else:
+            shutil.copy2(source, destination)
+sys.exit(0)
+'''
 
-    def log_message(self, fmt, *args):
-        """Keep the test output pristine."""
+PYTHON_STUB = '''#!__PYTHON__
+import os
+import sys
+
+args = sys.argv[1:]
+with open(os.environ["STUB_PYTHON_LOG"], "a", encoding="utf-8") as handle:
+    handle.write(repr(args) + "\\n")
+
+if "-m" in args and "knulli_webdrop" in args and "--check" in args:
+    output = os.environ.get("STUB_CHECK_OUTPUT", "")
+    if output:
+        sys.stderr.write(output)
+    sys.exit(int(os.environ.get("STUB_CHECK_EXIT", "0")))
+os.execv(os.environ["REAL_PYTHON"], [os.environ["REAL_PYTHON"]] + args)
+'''
 
 
 class RepositoryFileTests(unittest.TestCase):
@@ -183,7 +212,6 @@ class RepositoryFileTests(unittest.TestCase):
     def test_shell_syntax(self):
         commands = (
             ["bash", "-n", "install.sh"],
-            ["sh", "-n", "service/knulliwebdrop"],
             ["sh", "-n", "tools/KNULLI WebDrop.sh"],
         )
         for argv in commands:
@@ -202,21 +230,17 @@ class RepositoryFileTests(unittest.TestCase):
         self.assertEqual(result.stdout, "")
         self.assertEqual(result.stderr, "")
 
-    def test_service_uses_expected_paths(self):
-        text = SERVICE.read_text(encoding="utf-8")
-        for needle in (
-            "/userdata/system/tools/knulli-webdrop",
-            "/var/run/knulliwebdrop.pid",
-            "-m knulli_webdrop",
-        ):
-            with self.subTest(needle=needle):
-                self.assertIn(needle, text)
+    def test_bundled_service_script_is_gone(self):
+        self.assertFalse(SERVICE.exists(), f"{SERVICE} must be removed in v2")
 
-    def test_launcher_starts_the_service_and_shows_the_url(self):
+    def test_launcher_runs_the_app_without_a_service(self):
         text = LAUNCHER.read_text(encoding="utf-8")
-        self.assertIn("/userdata/system/services/knulliwebdrop start", text)
-        self.assertIn("/userdata/system/tools/knulli-webdrop/tools/show_url.py", text)
-        self.assertIn("exec", text)
+        self.assertIn(
+            "exec /usr/bin/python3 /userdata/system/tools/knulli-webdrop/tools/show_url.py",
+            text,
+        )
+        self.assertNotIn("/userdata/system/services", text)
+        self.assertNotIn("knulliwebdrop start", text)
 
     def test_show_url_imports_stdlib_and_package(self):
         tree = ast.parse(SHOW_URL.read_text(encoding="utf-8"))
@@ -230,6 +254,39 @@ class RepositoryFileTests(unittest.TestCase):
         self.assertTrue(modules, "show_url.py must import something")
         self.assertIn("knulli_webdrop", modules)
         self.assertLessEqual(modules, set(sys.stdlib_module_names) | {"knulli_webdrop"})
+
+    def test_show_url_calls_main_in_screen_mode(self):
+        script = (
+            "import runpy, sys, types\n"
+            "calls = []\n"
+            "pkg = types.ModuleType('knulli_webdrop')\n"
+            "pkg.__path__ = []\n"
+            "main_mod = types.ModuleType('knulli_webdrop.__main__')\n"
+            "def main(argv=None):\n"
+            "    calls.append(argv)\n"
+            "    return 7\n"
+            "main_mod.main = main\n"
+            "sys.modules['knulli_webdrop'] = pkg\n"
+            "sys.modules['knulli_webdrop.__main__'] = main_mod\n"
+            "path = sys.argv[1]\n"
+            "sys.argv = [path]\n"
+            "try:\n"
+            "    runpy.run_path(path, run_name='__main__')\n"
+            "except SystemExit as error:\n"
+            "    code = error.code\n"
+            "else:\n"
+            "    code = None\n"
+            "print(repr(calls))\n"
+            "print(repr(code))\n"
+        )
+        with tempfile.TemporaryDirectory() as cache:
+            result = run(
+                [sys.executable, "-c", script, str(SHOW_URL)],
+                env=dict(os.environ, PYTHONPYCACHEPREFIX=cache),
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual(lines, ["[['--screen']]", "7"], result.stdout)
 
     def test_readme_is_english_and_documents_install(self):
         text = README.read_text(encoding="utf-8")
@@ -300,6 +357,17 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(self.calls.exists(), "the dry run must not connect to anything")
         self.assertEqual(list(self.tmpdir.iterdir()), [], "the dry run left temporary files")
 
+    def test_uninstall_dry_run(self):
+        env = self.stub_environment()
+        result = run(
+            ["bash", "install.sh", "--dry-run", "--uninstall", "--host", "127.0.0.1"],
+            env=env,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        plan = [line for line in result.stdout.splitlines() if line.startswith("[dry-run]")]
+        self.assertGreaterEqual(len(plan), 4, result.stdout)
+        self.assertFalse(self.calls.exists(), "the dry run must not connect to anything")
+
     def test_installer_help_documents_every_option(self):
         env = self.stub_environment()
         result = run(["bash", "install.sh", "--help"], env=env)
@@ -308,6 +376,10 @@ class InstallerTests(unittest.TestCase):
                        "--uninstall", "--dry-run"):
             with self.subTest(option=option):
                 self.assertIn(option, result.stdout)
+        self.assertIn("config", result.stdout)
+        self.assertIn("1024", result.stdout)
+        self.assertIn("1234", result.stdout)
+        self.assertNotIn("service/knulliwebdrop", result.stdout)
         self.assertFalse(self.calls.exists(), "--help must not connect to anything")
 
     def test_installer_rejects_an_unknown_option(self):
@@ -315,6 +387,28 @@ class InstallerTests(unittest.TestCase):
         result = run(["bash", "install.sh", "--frobnicate"], env=env)
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(error_lines(result), result.stdout + result.stderr)
+        self.assertFalse(self.calls.exists())
+
+    def test_installer_validates_the_port_range(self):
+        env = self.stub_environment()
+        for bad in ("0", "80", "1023", "1234", "65536", "70000", "abc", ""):
+            with self.subTest(port=bad):
+                result = run(
+                    ["bash", "install.sh", "--dry-run", "--host", "127.0.0.1",
+                     "--port", bad],
+                    env=env,
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertTrue(error_lines(result), result.stdout + result.stderr)
+        for good in ("1024", "8080", "65535"):
+            with self.subTest(port=good):
+                result = run(
+                    ["bash", "install.sh", "--dry-run", "--host", "127.0.0.1",
+                     "--port", good],
+                    env=env,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"port {good}", result.stdout)
         self.assertFalse(self.calls.exists())
 
     def test_installer_stops_when_the_console_is_unreachable(self):
@@ -328,214 +422,12 @@ class InstallerTests(unittest.TestCase):
                          "the askpass helper must be removed on exit")
 
 
-class ServiceScriptTests(unittest.TestCase):
-    """The user service script must report and reject without side effects."""
-
-    def test_unknown_argument_prints_usage_and_fails(self):
-        result = run(["sh", "service/knulliwebdrop", "frobnicate"])
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("start", result.stdout + result.stderr)
-
-    def test_status_reports_one_of_two_states(self):
-        result = run(["sh", "service/knulliwebdrop", "status"])
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(result.stdout.strip(), ("en marcha", "parado"))
-
-
-class ServiceLifecycleTests(unittest.TestCase):
-    """The service script drives start-stop-daemon with the pinned arguments."""
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name)
-        self.bin = self.tmp / "bin"
-        self.bin.mkdir()
-        self.calls = self.tmp / "calls"
-        # mkdir is stubbed so that "start" never creates /userdata on this PC.
-        self.write_stub(
-            "mkdir",
-            "#!/bin/sh\n"
-            f'printf "mkdir %s\\n" "$*" >> "{self.calls}"\n'
-            "exit 0\n",
-        )
-        self.write_stub(
-            "start-stop-daemon",
-            "#!/bin/sh\n"
-            f'printf "start-stop-daemon %s\\n" "$*" >> "{self.calls}"\n'
-            'case " $* " in\n'
-            '    *" --status "*) exit "${STUB_STATUS_EXIT:-1}" ;;\n'
-            '    *" --start "*) exit "${STUB_START_EXIT:-0}" ;;\n'
-            '    *" --stop "*) exit "${STUB_STOP_EXIT:-0}" ;;\n'
-            "esac\n"
-            "exit 0\n",
-        )
-
-    def write_stub(self, name, body):
-        path = self.bin / name
-        path.write_text(body, encoding="utf-8")
-        path.chmod(0o755)
-
-    def environment(self, **overrides):
-        env = dict(os.environ)
-        env["PATH"] = f"{self.bin}{os.pathsep}{env.get('PATH', '')}"
-        env["STUB_STATUS_EXIT"] = "1"
-        env.update(overrides)
-        return env
-
-    def service(self, *args, **overrides):
-        return run(["sh", "service/knulliwebdrop", *args], env=self.environment(**overrides))
-
-    def recorded(self):
-        if not self.calls.exists():
-            return []
-        return self.calls.read_text(encoding="utf-8").splitlines()
-
-    def test_start_uses_the_pinned_paths_and_arguments(self):
-        result = self.service("start")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "")
-        calls = self.recorded()
-        self.assertIn("mkdir -p /userdata/system/logs", calls)
-        self.assertIn(
-            "start-stop-daemon --start --quiet --background --make-pidfile "
-            "--pidfile /var/run/knulliwebdrop.pid "
-            "--chdir /userdata/system/tools/knulli-webdrop "
-            "--output /userdata/system/logs/knulli-webdrop.log "
-            "--exec /usr/bin/python3 -- -m knulli_webdrop --port 8080",
-            calls,
-        )
-
-    def test_start_when_already_running_does_not_start_a_second_copy(self):
-        pidfile = self.tmp / "knulliwebdrop.pid"
-        pidfile.write_text("123\n", encoding="utf-8")
-        result = self.service(
-            "start", KNULLI_WEBDROP_PIDFILE=str(pidfile), STUB_STATUS_EXIT="0"
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "knulli-webdrop ya está en marcha")
-        calls = self.recorded()
-        self.assertIn(f"start-stop-daemon --status --pidfile {pidfile}", calls)
-        self.assertFalse(any(" --start " in line for line in calls), calls)
-
-    def test_start_over_a_stale_pidfile_still_starts(self):
-        pidfile = self.tmp / "knulliwebdrop.pid"
-        pidfile.write_text("123\n", encoding="utf-8")
-        result = self.service(
-            "start", KNULLI_WEBDROP_PIDFILE=str(pidfile), STUB_STATUS_EXIT="1"
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(any(" --start " in line for line in self.recorded()))
-
-    def test_stop_invokes_stop_with_remove_pidfile(self):
-        pidfile = self.tmp / "knulliwebdrop.pid"
-        pidfile.write_text("123\n", encoding="utf-8")
-        result = self.service("stop", KNULLI_WEBDROP_PIDFILE=str(pidfile))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(
-            f"start-stop-daemon --stop --quiet --pidfile {pidfile} --remove-pidfile",
-            self.recorded(),
-        )
-
-    def test_restart_stops_then_starts(self):
-        pidfile = self.tmp / "knulliwebdrop.pid"
-        pidfile.write_text("123\n", encoding="utf-8")
-        result = self.service("restart", KNULLI_WEBDROP_PIDFILE=str(pidfile))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        calls = self.recorded()
-        stop_line = (
-            f"start-stop-daemon --stop --quiet --pidfile {pidfile} --remove-pidfile"
-        )
-        starts = [line for line in calls if " --start " in line]
-        self.assertIn(stop_line, calls)
-        self.assertEqual(len(starts), 1, calls)
-        self.assertLess(calls.index(stop_line), calls.index(starts[0]))
-
-    def test_status_reports_running_and_stopped(self):
-        pidfile = self.tmp / "knulliwebdrop.pid"
-        stopped = self.service("status", KNULLI_WEBDROP_PIDFILE=str(pidfile))
-        self.assertEqual(stopped.returncode, 0, stopped.stderr)
-        self.assertEqual(stopped.stdout.strip(), "parado")
-        pidfile.write_text("123\n", encoding="utf-8")
-        running = self.service(
-            "status", KNULLI_WEBDROP_PIDFILE=str(pidfile), STUB_STATUS_EXIT="0"
-        )
-        self.assertEqual(running.returncode, 0, running.stderr)
-        self.assertEqual(running.stdout.strip(), "en marcha")
-
-
-class ShowUrlTests(unittest.TestCase):
-    """show_url.py must print the address and hand it to EmulationStation."""
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name)
-        self.state = self.tmp / "state"
-        self.state.mkdir()
-
-    def write_token(self, token="AbC-_123"):
-        (self.state / "token").write_text(token + "\n", encoding="utf-8")
-
-    @staticmethod
-    def closed_port():
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            return sock.getsockname()[1]
-
-    def run_show_url(self, es_api):
-        return run([sys.executable, str(SHOW_URL), "--state-dir", str(self.state),
-                    "--port", "8080", "--es-api", es_api, "--print-only"])
-
-    def test_prints_the_url_and_posts_it_to_the_message_box(self):
-        self.write_token()
-        server = ThreadingHTTPServer(("127.0.0.1", 0), _MessageBoxRecorder)
-        server.recorded = []
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(thread.join, 5)
-        self.addCleanup(server.shutdown)
-
-        result = self.run_show_url(f"http://127.0.0.1:{server.server_address[1]}")
-
-        self.assertEqual(result.returncode, 0, result.stderr)
-        lines = result.stdout.splitlines()
-        self.assertEqual(len(lines), 2, result.stdout)
-        self.assertEqual(lines[0], "KNULLI WebDrop")
-        self.assertRegex(lines[1], r"^http://\d{1,3}(?:\.\d{1,3}){3}:8080/\?token=AbC-_123$")
-        self.assertEqual(len(server.recorded), 1)
-        path, content_type, body = server.recorded[0]
-        self.assertEqual(path, "/messagebox")
-        self.assertEqual(content_type, "text/plain")
-        self.assertEqual(body.decode("utf-8"), "\n".join(lines))
-
-    def test_survives_an_unreachable_emulationstation(self):
-        self.write_token()
-        result = self.run_show_url(f"http://127.0.0.1:{self.closed_port()}")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("?token=AbC-_123", result.stdout)
-
-    def test_without_a_token_it_fails(self):
-        result = self.run_show_url(f"http://127.0.0.1:{self.closed_port()}")
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("token", result.stdout.lower())
-        self.assertNotIn("http://", result.stdout)
-
-    def test_with_a_non_utf8_token_it_reports_a_missing_token(self):
-        (self.state / "token").write_bytes(b"\xff\xfe\x00bad")
-        result = self.run_show_url(f"http://127.0.0.1:{self.closed_port()}")
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("token", result.stdout.lower())
-        self.assertNotIn("http://", result.stdout)
-
-
 class RemoteInstallTests(unittest.TestCase):
     """install.sh runs its remote scripts against a temporary fake console.
 
     The ssh stub executes the remote script locally with /userdata and /var/run
-    rewritten into a temporary root, so the real remote steps (settings, service
-    start, EmulationStation API calls) can be observed without a console.
+    rewritten into a temporary root, so the real remote steps (settings, config,
+    check, EmulationStation API calls) can be observed without a console.
     """
 
     def setUp(self):
@@ -550,50 +442,17 @@ class RemoteInstallTests(unittest.TestCase):
         self.tmpdir.mkdir()
         self.ssh_log = self.tmp / "ssh.log"
         self.curl_log = self.tmp / "curl.log"
+        self.curl_body = self.tmp / "curl-body.log"
         self.rsync_log = self.tmp / "rsync.log"
+        self.python_log = self.tmp / "python.log"
+        self.legacy_log = self.tmp / "legacy.log"
         python = sys.executable
         self.write_stub("setsid", '#!/bin/sh\nexec "$@"\n')
-        self.write_stub(
-            "rsync",
-            "#!/bin/sh\n"
-            f'for arg in "$@"; do printf "arg:%s\\n" "$arg" >> "{self.rsync_log}"; done\n'
-            f'printf "end\\n" >> "{self.rsync_log}"\n'
-            "exit 0\n",
-        )
-        self.write_stub(
-            "start-stop-daemon",
-            "#!/bin/sh\n"
-            'action=""\n'
-            'pidfile=""\n'
-            "while [ $# -gt 0 ]; do\n"
-            "    case $1 in\n"
-            "        --status | --start | --stop) action=$1 ;;\n"
-            "        --pidfile) pidfile=$2; shift ;;\n"
-            "    esac\n"
-            "    shift\n"
-            "done\n"
-            "case $action in\n"
-            "    --status)\n"
-            '        [ -n "$pidfile" ] && [ -f "$pidfile" ]\n'
-            "        exit $?\n"
-            "        ;;\n"
-            "    --start)\n"
-            '        [ -n "$pidfile" ] && printf \'4242\\n\' > "$pidfile"\n'
-            '        mkdir -p "$STUB_ROOT/userdata/system/tools/knulli-webdrop"\n'
-            '        token="$STUB_ROOT/userdata/system/tools/knulli-webdrop/token"\n'
-            '        [ -f "$token" ] || printf \'FAKE-TOKEN\\n\' > "$token"\n'
-            "        exit 0\n"
-            "        ;;\n"
-            "    --stop)\n"
-            '        [ -n "$pidfile" ] && rm -f "$pidfile"\n'
-            "        exit 0\n"
-            "        ;;\n"
-            "esac\n"
-            "exit 0\n",
-        )
         for name, body in (
+            ("rsync", RSYNC_STUB),
             ("ssh", SSH_STUB),
             ("curl", CURL_STUB),
+            ("python3", PYTHON_STUB),
             ("knulli-settings-get", SETTINGS_GET_STUB),
             ("knulli-settings-set", SETTINGS_SET_STUB),
         ):
@@ -612,29 +471,62 @@ class RemoteInstallTests(unittest.TestCase):
         env["STUB_BIN"] = str(self.bin)
         env["STUB_SSH_LOG"] = str(self.ssh_log)
         env["STUB_CURL_LOG"] = str(self.curl_log)
+        env["STUB_CURL_BODY"] = str(self.curl_body)
+        env["STUB_RSYNC_LOG"] = str(self.rsync_log)
+        env["STUB_PYTHON_LOG"] = str(self.python_log)
+        env["STUB_LEGACY_LOG"] = str(self.legacy_log)
+        env["REAL_PYTHON"] = sys.executable
         env.update(overrides)
         return env
 
-    def build_fake_console(self):
+    def build_fake_console(self, *, legacy_service=True, legacy_port=8080,
+                           config=None, system_services="other-service",
+                           token="OLD-TOKEN", legacy_app_service=True):
         """An installed app tree and settings file inside the temporary root."""
         userdata = self.root / "userdata"
+        services = userdata / "system" / "services"
+        services.mkdir(parents=True, exist_ok=True)
+        conf = userdata / "system" / "batocera.conf"
+        if system_services is None:
+            if conf.exists():
+                conf.unlink()
+        else:
+            conf.write_text(f"system.services={system_services}\n", encoding="utf-8")
+        tools = userdata / "roms" / "tools"
+        tools.mkdir(parents=True, exist_ok=True)
+        (self.root / "var" / "run").mkdir(parents=True, exist_ok=True)
         app = userdata / "system" / "tools" / "knulli-webdrop"
-        for sub in ("service", "tools", "assets"):
-            (app / sub).mkdir(parents=True)
-        service_text = SERVICE.read_text(encoding="utf-8")
-        service_text = service_text.replace("/userdata", str(userdata)).replace(
-            "/var/run", str(self.root / "var" / "run")
-        )
-        (app / "service" / "knulliwebdrop").write_text(service_text, encoding="utf-8")
-        shutil.copy(LAUNCHER, app / "tools" / LAUNCHER.name)
-        (app / "assets" / "knulli-webdrop.png").write_bytes(b"PNG")
-        (userdata / "system" / "services").mkdir(parents=True)
-        (userdata / "system" / "batocera.conf").write_text(
-            "system.services=other-service\n", encoding="utf-8"
-        )
-        (userdata / "roms" / "tools").mkdir(parents=True)
-        (self.root / "var" / "run").mkdir(parents=True)
+        app.mkdir(parents=True, exist_ok=True)
+        if legacy_service:
+            service_path = services / "knulliwebdrop"
+            service_path.write_text(
+                "#!/bin/sh\n"
+                f"PORT={legacy_port}\n"
+                'printf "legacy:%s\\n" "$1" >> "$STUB_LEGACY_LOG"\n'
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            service_path.chmod(0o755)
+            if legacy_app_service:
+                (app / "service").mkdir(parents=True, exist_ok=True)
+                shutil.copy(service_path, app / "service" / "knulliwebdrop")
+        if token is not None:
+            (app / "token").write_text(token + "\n", encoding="utf-8")
+        if config is not None:
+            (app / "config.json").write_text(json.dumps(config), encoding="utf-8")
         return userdata
+
+    def app_dir(self):
+        return self.root / "userdata" / "system" / "tools" / "knulli-webdrop"
+
+    def config(self):
+        return json.loads((self.app_dir() / "config.json").read_text(encoding="utf-8"))
+
+    def batocera_conf(self):
+        path = self.root / "userdata" / "system" / "batocera.conf"
+        if not path.exists():
+            return ""
+        return path.read_text(encoding="utf-8")
 
     def install(self, *args, **overrides):
         return run(
@@ -642,12 +534,25 @@ class RemoteInstallTests(unittest.TestCase):
             env=self.environment(**overrides),
         )
 
-    def curl_calls(self):
-        if not self.curl_log.exists():
+    def read_log(self, path, parser=ast.literal_eval):
+        if not path.exists():
             return []
         return [
-            ast.literal_eval(line)
-            for line in self.curl_log.read_text(encoding="utf-8").splitlines()
+            parser(line)
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line
+        ]
+
+    def curl_calls(self):
+        return self.read_log(self.curl_log)
+
+    def curl_bodies(self):
+        if not self.curl_body.exists():
+            return []
+        return [
+            chunk
+            for chunk in self.curl_body.read_text(encoding="utf-8").split("\n---\n")
+            if chunk.strip()
         ]
 
     def rsync_calls(self):
@@ -669,55 +574,213 @@ class RemoteInstallTests(unittest.TestCase):
         return [call for call in result if call]
 
     def ssh_calls(self):
-        if not self.ssh_log.exists():
+        return self.read_log(self.ssh_log)
+
+    def python_calls(self):
+        return self.read_log(self.python_log)
+
+    def legacy_actions(self):
+        if not self.legacy_log.exists():
             return []
-        return [
-            ast.literal_eval(line)
-            for line in self.ssh_log.read_text(encoding="utf-8").splitlines()
-        ]
+        return self.legacy_log.read_text(encoding="utf-8").splitlines()
 
-    def service_commands(self):
-        """The service-script actions the installer asked for over ssh."""
-        actions = []
-        for call in self.ssh_calls():
-            for arg in call:
-                if isinstance(arg, str) and "services/knulliwebdrop " in arg:
-                    actions.append(arg.rsplit(" ", 1)[-1])
-        return actions
+    def spawn_process(self, *extra_args):
+        process = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)", *extra_args]
+        )
+        self.addCleanup(self.stop_process, process)
+        return process
 
-    def test_fresh_install_restarts_the_service_and_prints_the_url(self):
-        self.build_fake_console()
+    @staticmethod
+    def stop_process(process):
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3)
+
+    def write_pidfile(self, pid):
+        pidfile = self.root / "var" / "run" / "knulliwebdrop.pid"
+        pidfile.write_text(f"{pid}\n", encoding="utf-8")
+        return pidfile
+
+    def add_tools_entry_files(self, gamelist=True):
+        userdata = self.root / "userdata"
+        tools = userdata / "roms" / "tools"
+        tools.mkdir(parents=True, exist_ok=True)
+        shutil.copy(LAUNCHER, tools / LAUNCHER.name)
+        (tools / "images").mkdir(exist_ok=True)
+        (tools / "images" / "knulli-webdrop.png").write_bytes(b"PNG")
+        if gamelist:
+            (tools / "gamelist.xml").write_text(
+                '<?xml version="1.0"?>\n'
+                "<gameList><game><path>./KNULLI WebDrop.sh</path>"
+                "<name>KNULLI WebDrop</name></game></gameList>\n",
+                encoding="utf-8",
+            )
+        return tools
+
+    def test_fresh_install_writes_default_config_runs_check_and_prints_url(self):
+        userdata = self.build_fake_console(legacy_service=False, token=None)
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(error_lines(result), [], result.stdout + result.stderr)
-        self.assertIn("http://127.0.0.1:8080/?token=FAKE-TOKEN", result.stdout)
-        self.assertEqual(self.service_commands(), ["restart"])
-        pidfile = self.root / "var" / "run" / "knulliwebdrop.pid"
-        self.assertTrue(pidfile.is_file(), "the service must end up running")
-        calls = self.curl_calls()
-        polls = [args for args in calls if any("%{http_code}" in a for a in args)]
-        self.assertEqual(len(polls), 1, calls)
-        self.assertIn("http://127.0.0.1:8080/", polls[0])
 
-    def test_reinstall_restarts_an_already_running_service(self):
-        userdata = self.build_fake_console()
-        pidfile = self.root / "var" / "run" / "knulliwebdrop.pid"
-        pidfile.write_text("4242\n", encoding="utf-8")
-        token = userdata / "system" / "tools" / "knulli-webdrop" / "token"
-        token.write_text("OLD-TOKEN\n", encoding="utf-8")
+        config = self.config()
+        self.assertEqual(config["schema"], 1)
+        self.assertEqual(config["port"], 8080)
+        self.assertIs(config["pin_enabled"], False)
+        self.assertEqual(config["language"], "es")
+        self.assertEqual(config["theme"], "cyberpunk")
+
+        services = userdata / "system" / "services"
+        self.assertFalse((services / "knulliwebdrop").exists())
+        self.assertNotIn("knulliwebdrop", self.batocera_conf())
+        self.assertIn("other-service", self.batocera_conf())
+        app = self.app_dir()
+        self.assertFalse((app / "token").exists())
+        self.assertFalse((app / "service").exists())
+
+        tools = userdata / "roms" / "tools"
+        launcher = tools / LAUNCHER.name
+        self.assertTrue(launcher.is_file(), launcher)
+        self.assertTrue(launcher.stat().st_mode & 0o111, launcher)
+        self.assertTrue((tools / "images" / "knulli-webdrop.png").is_file())
+
+        checks = [call for call in self.python_calls() if "--check" in call]
+        self.assertEqual(
+            checks,
+            [["-m", "knulli_webdrop", "--check", "--state-dir", str(app)]],
+        )
+
+        calls = self.curl_calls()
+        self.assertTrue(calls, calls)
+        self.assertTrue(
+            all(any("addgames" in arg for arg in call) for call in calls), calls
+        )
+        self.assertFalse(
+            any(any("%{http_code}" in arg for arg in call) for call in calls), calls
+        )
+
+        self.assertIn("http://127.0.0.1:8080/", result.stdout)
+        self.assertNotIn("?token=", result.stdout)
+        self.assertNotIn("token", result.stdout.lower())
+        self.assertNotIn("?pin=", result.stdout)
+        self.assertIsNone(re.search(r"\b\d{3} \d{3}\b", result.stdout))
+        self.assertIn("not running", result.stdout.lower())
+        self.assertIn("Tools > KNULLI WebDrop", result.stdout)
+        self.assertIn("Closing", result.stdout)
+
+    def test_no_tools_skips_the_tools_entry(self):
+        userdata = self.build_fake_console(legacy_service=False, token=None)
+        result = self.install("--no-tools")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        tools = userdata / "roms" / "tools"
+        self.assertFalse((tools / LAUNCHER.name).exists())
+        self.assertEqual(self.curl_calls(), [])
+        self.assertIn("No Tools entry", result.stdout)
+        self.assertIn("http://127.0.0.1:8080/", result.stdout)
+
+    def test_port_option_writes_config_and_prints_that_port(self):
+        self.build_fake_console(legacy_service=False, token=None)
+        result = self.install("--port", "9123")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.config()["port"], 9123)
+        self.assertIn("http://127.0.0.1:9123/", result.stdout)
+        set_ports = [call for call in self.python_calls() if "set-port" in call]
+        self.assertEqual(
+            set_ports,
+            [[
+                "-m",
+                "knulli_webdrop.config",
+                "set-port",
+                "9123",
+                "--state-dir",
+                str(self.app_dir()),
+            ]],
+        )
+
+    def test_migration_stops_legacy_service_removes_it_and_migrates_port(self):
+        userdata = self.build_fake_console(
+            legacy_service=True,
+            legacy_port=9000,
+            token="OLD-TOKEN",
+            system_services="first knulliwebdrop second",
+        )
+        app = self.app_dir()
+        process = self.spawn_process("knulli_webdrop")
+        pidfile = self.write_pidfile(process.pid)
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(error_lines(result), [], result.stdout + result.stderr)
-        self.assertIn("http://127.0.0.1:8080/?token=OLD-TOKEN", result.stdout)
-        self.assertEqual(self.service_commands(), ["restart"])
-        self.assertEqual(token.read_text(encoding="utf-8"), "OLD-TOKEN\n")
-        self.assertTrue(pidfile.is_file(), "the restarted service must be running")
-        calls = self.curl_calls()
-        polls = [args for args in calls if any("%{http_code}" in a for a in args)]
-        self.assertEqual(len(polls), 1, calls)
 
-    def test_rsync_does_not_transfer_attributes_that_exfat_rejects(self):
-        self.build_fake_console()
+        self.assertIn("legacy:stop", self.legacy_actions())
+        process.wait(timeout=3)
+        self.assertIsNotNone(process.poll())
+        self.assertFalse(pidfile.exists())
+
+        self.assertFalse((userdata / "system" / "services" / "knulliwebdrop").exists())
+        self.assertFalse((app / "service" / "knulliwebdrop").exists())
+        self.assertFalse((app / "service").exists())
+        self.assertFalse((app / "token").exists())
+        self.assertEqual(self.config()["port"], 9000)
+        self.assertNotIn("knulliwebdrop", self.batocera_conf())
+        self.assertIn("system.services=first second", self.batocera_conf())
+        self.assertIn("http://127.0.0.1:9000/", result.stdout)
+        self.assertNotIn("OLD-TOKEN", result.stdout)
+        self.assertNotIn("token", result.stdout.lower())
+
+    def test_migration_falls_back_to_8080_for_a_reserved_legacy_port(self):
+        self.build_fake_console(legacy_service=True, legacy_port=1234, token=None)
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.config()["port"], 8080)
+        self.assertIn("http://127.0.0.1:8080/", result.stdout)
+
+    def test_reinstall_preserves_existing_config_without_port(self):
+        existing = {
+            "schema": 1,
+            "port": 9321,
+            "pin_enabled": True,
+            "language": "en",
+            "theme": "matrix",
+            "custom": "keep",
+        }
+        self.build_fake_console(
+            legacy_service=True, legacy_port=9000, config=existing, token="OLD-TOKEN"
+        )
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.config(), existing)
+        self.assertIn("http://127.0.0.1:9321/", result.stdout)
+        self.assertNotIn("http://127.0.0.1:9000/", result.stdout)
+        set_ports = [call for call in self.python_calls() if "set-port" in call]
+        self.assertEqual(set_ports, [])
+
+    def test_reinstall_with_port_updates_only_the_port(self):
+        existing = {
+            "schema": 1,
+            "port": 9321,
+            "pin_enabled": True,
+            "language": "en",
+            "theme": "matrix",
+            "custom": "keep",
+        }
+        self.build_fake_console(
+            legacy_service=False, config=existing, token=None
+        )
+        result = self.install("--port", "9555")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        updated = self.config()
+        self.assertEqual(updated["port"], 9555)
+        for key in ("schema", "pin_enabled", "language", "theme", "custom"):
+            self.assertEqual(updated[key], existing[key])
+        self.assertIn("http://127.0.0.1:9555/", result.stdout)
+
+    def test_rsync_uses_exfat_safe_flags_and_excludes_user_state(self):
+        self.build_fake_console(legacy_service=False, token=None)
         result = self.install(STUB_ADDGAMES_EXIT="22")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = self.rsync_calls()
@@ -726,7 +789,15 @@ class RemoteInstallTests(unittest.TestCase):
         for flag in ("--no-owner", "--no-group", "--no-perms"):
             with self.subTest(flag=flag):
                 self.assertIn(flag, args)
-        for pattern in ("__pycache__", "*.pyc", "staging", "token"):
+        for pattern in (
+            "__pycache__",
+            "*.pyc",
+            "staging",
+            "token",
+            "config.json",
+            "service/",
+            ".rsync-partial",
+        ):
             with self.subTest(exclude=pattern):
                 self.assertTrue(
                     any(
@@ -737,33 +808,106 @@ class RemoteInstallTests(unittest.TestCase):
                 )
         self.assertNotIn("--delete", args)
         self.assertNotIn("--delete-excluded", args)
-        # The remote service and the launcher carry an explicit chmod +x.
+        self.assertNotIn(str(REPO / "service"), args)
         userdata = self.root / "userdata"
-        for installed in (
-            userdata / "system" / "services" / "knulliwebdrop",
-            userdata / "roms" / "tools" / "KNULLI WebDrop.sh",
-        ):
-            with self.subTest(installed=installed.name):
-                self.assertTrue(installed.is_file(), installed)
-                self.assertTrue(installed.stat().st_mode & 0o111, installed)
+        installed = userdata / "roms" / "tools" / LAUNCHER.name
+        self.assertTrue(installed.is_file(), installed)
+        self.assertTrue(installed.stat().st_mode & 0o111, installed)
+
+    def test_tools_description_mentions_qr_and_pin_without_token(self):
+        self.build_fake_console(legacy_service=False, token=None)
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        bodies = self.curl_bodies()
+        self.assertEqual(len(bodies), 1, bodies)
+        match = re.search(r"<desc>(.*?)</desc>", bodies[0], re.S)
+        self.assertIsNotNone(match, bodies[0])
+        desc = match.group(1)
+        self.assertIn("QR", desc)
+        self.assertIn("PIN", desc)
+        self.assertNotIn("token", desc.lower())
 
     def test_a_failing_addgames_post_makes_the_installer_fail(self):
-        self.build_fake_console()
+        self.build_fake_console(legacy_service=False, token=None)
         result = self.install(STUB_ADDGAMES_EXIT="22")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         errors = error_lines(result)
         self.assertTrue(errors, result.stdout + result.stderr)
         self.assertIn("adding the Tools entry", errors[0])
         calls = self.curl_calls()
-        self.assertTrue(any("%{http_code}" in args for args in calls), calls)
-        addgames = [args for args in calls if any("addgames" in arg for arg in args)]
+        self.assertFalse(
+            any(any("%{http_code}" in arg for arg in call) for call in calls), calls
+        )
+        addgames = [call for call in calls if any("addgames" in arg for arg in call)]
         self.assertEqual(len(addgames), 1, calls)
         self.assertIn("-s", addgames[0])
         self.assertIn("--fail", addgames[0])
         self.assertIn("http://127.0.0.1:1234/addgames/tools", addgames[0])
 
+    def test_check_failure_makes_install_fail_with_log_path(self):
+        self.build_fake_console(legacy_service=False, token=None)
+        result = self.install(
+            STUB_CHECK_EXIT="1",
+            STUB_CHECK_OUTPUT="knulli-webdrop: config error\n",
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        output = result.stdout + result.stderr
+        self.assertIn("knulli-webdrop: config error", output)
+        errors = error_lines(result)
+        self.assertTrue(errors, output)
+        self.assertIn("check", errors[0].lower())
+        self.assertIn("knulli-webdrop.log", output)
+        self.assertEqual(self.curl_calls(), [])
+        self.assertNotIn("http://127.0.0.1", result.stdout)
+
+    def test_uninstall_stops_live_app_and_cleans_everything(self):
+        userdata = self.build_fake_console(
+            legacy_service=True,
+            legacy_port=9000,
+            config={"schema": 1, "port": 9000, "pin_enabled": False,
+                    "language": "es", "theme": "cyberpunk"},
+            token="OLD-TOKEN",
+        )
+        app = self.app_dir()
+        (app / "staging").mkdir(exist_ok=True)
+        (app / "staging" / "leftover.part").write_text("x", encoding="utf-8")
+        tools = self.add_tools_entry_files(gamelist=True)
+        process = self.spawn_process("show_url.py")
+        pidfile = self.write_pidfile(process.pid)
+
+        result = self.install("--uninstall")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(error_lines(result), [], result.stdout + result.stderr)
+
+        self.assertIn("legacy:stop", self.legacy_actions())
+        process.wait(timeout=3)
+        self.assertIsNotNone(process.poll())
+        self.assertFalse(pidfile.exists())
+        self.assertFalse((userdata / "system" / "services" / "knulliwebdrop").exists())
+        self.assertNotIn("knulliwebdrop", self.batocera_conf())
+        self.assertIn("other-service", self.batocera_conf())
+        self.assertFalse(app.exists())
+        self.assertFalse((tools / LAUNCHER.name).exists())
+        self.assertFalse((tools / "images" / "knulli-webdrop.png").exists())
+        calls = self.curl_calls()
+        removegames = [call for call in calls if any("removegames" in arg for arg in call)]
+        self.assertEqual(len(removegames), 1, calls)
+        self.assertIn("http://127.0.0.1:1234/removegames/tools", removegames[0])
+        self.assertIn("removed", result.stdout.lower())
+
+    def test_uninstall_does_not_kill_an_unrelated_pid(self):
+        userdata = self.build_fake_console(legacy_service=False, token=None)
+        process = self.spawn_process()
+        pidfile = self.write_pidfile(process.pid)
+        result = self.install("--uninstall")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIsNone(process.poll(), "unrelated process must stay alive")
+        self.assertFalse(pidfile.exists())
+        self.assertFalse(self.app_dir().exists())
+        self.assertNotIn("knulliwebdrop", self.batocera_conf())
+
     def test_uninstall_ignores_a_gamelist_entry_that_only_matches_as_a_regex(self):
-        userdata = self.build_fake_console()
+        userdata = self.build_fake_console(legacy_service=True, token=None)
         tools = userdata / "roms" / "tools"
         shutil.copy(LAUNCHER, tools / LAUNCHER.name)
         (tools / "gamelist.xml").write_text(
@@ -771,43 +915,28 @@ class RemoteInstallTests(unittest.TestCase):
             "<gameList><game><path>./KNULLI WebDropXsh</path></game></gameList>\n",
             encoding="utf-8",
         )
-        app_service = userdata / "system" / "tools" / "knulli-webdrop" / "service"
-        shutil.copy(
-            app_service / "knulliwebdrop",
-            userdata / "system" / "services" / "knulliwebdrop",
-        )
         result = self.install("--uninstall")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(error_lines(result), [], result.stdout + result.stderr)
         calls = self.curl_calls()
         self.assertFalse(
-            any("removegames" in arg for args in calls for arg in args), calls
+            any("removegames" in arg for call in calls for arg in call), calls
         )
+        self.assertFalse((userdata / "system" / "services" / "knulliwebdrop").exists())
+        self.assertFalse(self.app_dir().exists())
 
     def test_a_failing_removegames_post_makes_uninstall_fail(self):
-        userdata = self.build_fake_console()
-        tools = userdata / "roms" / "tools"
-        shutil.copy(LAUNCHER, tools / LAUNCHER.name)
-        (tools / "images").mkdir()
-        (tools / "images" / "knulli-webdrop.png").write_bytes(b"PNG")
-        (tools / "gamelist.xml").write_text(
-            '<?xml version="1.0"?>\n'
-            "<gameList><game><path>./KNULLI WebDrop.sh</path>"
-            "<name>KNULLI WebDrop</name></game></gameList>\n",
-            encoding="utf-8",
+        self.build_fake_console(legacy_service=True, token=None)
+        self.add_tools_entry_files(gamelist=True)
+        result = self.install(
+            "--uninstall", "--port", "9999", STUB_REMOVEGAMES_EXIT="22"
         )
-        app_service = userdata / "system" / "tools" / "knulli-webdrop" / "service"
-        shutil.copy(
-            app_service / "knulliwebdrop",
-            userdata / "system" / "services" / "knulliwebdrop",
-        )
-        result = self.install("--uninstall", "--port", "9999", STUB_REMOVEGAMES_EXIT="22")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         errors = error_lines(result)
         self.assertTrue(errors, result.stdout + result.stderr)
         self.assertIn("removing the Tools entry", errors[0])
         calls = self.curl_calls()
-        removegames = [args for args in calls if any("removegames" in arg for arg in args)]
+        removegames = [call for call in calls if any("removegames" in arg for arg in call)]
         self.assertEqual(len(removegames), 1, calls)
         self.assertIn("-s", removegames[0])
         self.assertIn("--fail", removegames[0])

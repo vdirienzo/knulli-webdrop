@@ -6,10 +6,10 @@
 #
 #     ./install.sh --host 192.168.1.50
 #
-# The installer copies the app, registers the KNULLI user service, adds an entry
-# to the EmulationStation Tools menu and prints the address to open in a
-# browser. It never restarts EmulationStation and never reboots the console.
-# Nothing is deleted unless --uninstall is given.
+# The installer copies the app, adds an entry to the EmulationStation Tools menu
+# and prints the base address to open in a browser while the Tools app is
+# running. It never installs a boot service, never restarts EmulationStation
+# and never reboots the console. Nothing is deleted unless --uninstall is given.
 
 set -u
 
@@ -17,21 +17,24 @@ APP_DIR=/userdata/system/tools/knulli-webdrop
 SERVICE_DIR=/userdata/system/services
 SERVICE_NAME=knulliwebdrop
 SERVICE_PATH=$SERVICE_DIR/$SERVICE_NAME
+RUNTIME_DIR=/var/run
+PIDFILE=$RUNTIME_DIR/knulliwebdrop.pid
 LOG_PATH=/userdata/system/logs/knulli-webdrop.log
 LAUNCHER_NAME='KNULLI WebDrop.sh'
 IMAGE_NAME=knulli-webdrop.png
 ES_API=http://127.0.0.1:1234
 TOOLS_FOLDERS='/userdata/roms/tools /userdata/roms/ports /userdata/roms/emulators'
-NO_TOKEN_MARKER=__KNULLI_WEBDROP_NO_TOKEN__
 
 SSH_HOST=192.168.174.147
 SSH_USER=root
 SSH_PASSWORD=${KNULLI_PASSWORD:-linux}
 PORT=8080
+PORT_SET=0
 NO_TOOLS=0
 UNINSTALL=0
 DRY_RUN=0
-TOKEN=''
+LEGACY_PORT=''
+EFFECTIVE_PORT=''
 
 SSH_OPTS=(
     -o StrictHostKeyChecking=no
@@ -59,14 +62,16 @@ usage() {
         '  --host HOST      address of the console (default 192.168.174.147)' \
         '  --user USER      SSH user (default root)' \
         '  --password PASS  SSH password (default $KNULLI_PASSWORD, else linux)' \
-        '  --port PORT      port of the web app (default 8080); it must match the' \
-        '                   PORT line of service/knulliwebdrop' \
+        '  --port PORT      listening port stored in the console config.json' \
+        '                   (default 8080, range 1024-65535, not 1234); it is' \
+        '                   preserved on reinstall unless this option is passed' \
         '  --no-tools       do not add the entry to the EmulationStation Tools menu' \
-        '  --uninstall      remove the service, the app and the Tools entry' \
+        '  --uninstall      stop the app, remove the app, legacy service and Tools entry' \
         '  --dry-run        print the plan and exit without connecting to the console' \
         '  -h, --help       show this help and exit' \
         '' \
-        'The installer never restarts EmulationStation and never reboots the console.'
+        'The installer never installs a boot service, never restarts EmulationStation' \
+        'and never reboots the console.'
 }
 
 # --- command line ----------------------------------------------------------
@@ -82,13 +87,13 @@ while [ $# -gt 0 ]; do
                 --host) SSH_HOST=$value ;;
                 --user) SSH_USER=$value ;;
                 --password) SSH_PASSWORD=$value ;;
-                --port) PORT=$value ;;
+                --port) PORT=$value; PORT_SET=1 ;;
             esac
             ;;
         --host=*) SSH_HOST=${1#--host=}; shift ;;
         --user=*) SSH_USER=${1#--user=}; shift ;;
         --password=*) SSH_PASSWORD=${1#--password=}; shift ;;
-        --port=*) PORT=${1#--port=}; shift ;;
+        --port=*) PORT=${1#--port=}; PORT_SET=1; shift ;;
         --no-tools) NO_TOOLS=1; shift ;;
         --uninstall) UNINSTALL=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
@@ -102,12 +107,15 @@ done
 [ -n "$SSH_PASSWORD" ] || die "--password must not be empty"
 case $PORT in
     '' | *[!0-9]* | [0-9][0-9][0-9][0-9][0-9][0-9]*)
-        die "--port must be a number between 1 and 65535, got '$PORT'"
+        die "--port must be a number between 1024 and 65535, got '$PORT'"
         ;;
 esac
 PORT=$((10#$PORT))
-if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
-    die "--port must be a number between 1 and 65535, got '$PORT'"
+if [ "$PORT" -lt 1024 ] || [ "$PORT" -gt 65535 ]; then
+    die "--port must be a number between 1024 and 65535, got '$PORT'"
+fi
+if [ "$PORT" -eq 1234 ]; then
+    die "--port 1234 is reserved by EmulationStation; choose a port between 1024 and 65535"
 fi
 if [[ $SSH_PASSWORD == *$'\n'* ]]; then
     die "--password must not contain a line break"
@@ -124,32 +132,23 @@ REPO_DIR=$(cd "$REPO_DIR" && pwd) || die "cannot resolve the directory of this s
 # --- preflight --------------------------------------------------------------
 
 preflight() {
-    local tool path line service_port=''
+    local tool path
     for tool in ssh setsid; do
         command -v "$tool" >/dev/null 2>&1 \
             || die "$tool is not installed on this PC, and it is required to reach the console"
     done
     # Uninstall works from the remote files alone: it copies nothing and
-    # prints no URL, so it needs neither rsync, the local files nor the port
-    # check.
+    # prints no URL, so it needs neither rsync nor the local files.
     if [ "$UNINSTALL" = 1 ]; then
         return 0
     fi
     command -v rsync >/dev/null 2>&1 \
         || die "rsync is not installed on this PC, and it is required to copy the files"
-    for path in knulli_webdrop "service/$SERVICE_NAME" "tools/$LAUNCHER_NAME" \
-        tools/show_url.py "assets/$IMAGE_NAME"; do
+    for path in knulli_webdrop "tools/$LAUNCHER_NAME" tools/show_url.py \
+        "assets/$IMAGE_NAME"; do
         [ -e "$REPO_DIR/$path" ] \
             || die "missing local file: $REPO_DIR/$path (run this script from a complete checkout)"
     done
-    # The URL printed at the end must be the port the service really listens on.
-    while IFS= read -r line; do
-        case $line in
-            PORT=*) service_port=${line#PORT=} ;;
-        esac
-    done < "$REPO_DIR/service/$SERVICE_NAME"
-    [ "$service_port" = "$PORT" ] \
-        || die "service/$SERVICE_NAME listens on port ${service_port:-unknown}, not on $PORT: pass --port ${service_port:-8080} or edit its PORT line"
 }
 
 # --- password helper --------------------------------------------------------
@@ -226,6 +225,22 @@ run_script() {
     finish_remote "$description" "$status" "$output"
 }
 
+capture_script() {
+    local description=$1 script=$2
+    init_askpass
+    local output status
+    output=$(printf '%s\n' "$script" \
+        | setsid ssh "${SSH_OPTS[@]}" "$SSH_USER@$SSH_HOST" 'sh -s' 2>&1)
+    status=$?
+    if [ "$status" -ne 0 ]; then
+        if [ -n "$output" ]; then
+            printf '%s\n' "$output" >&2
+        fi
+        die "$description failed (ssh exit status $status)"
+    fi
+    printf '%s\n' "$output"
+}
+
 step() {
     local description=$1
     shift
@@ -237,10 +252,169 @@ step() {
     "$@"
 }
 
+# --- remote script snippets -------------------------------------------------
+
+# Stop the process recorded in the runtime pidfile only when its command line
+# belongs to knulli-webdrop; avoids killing an unrelated process after PID reuse.
+live_app_stop_script() {
+    local snippet
+    snippet=$(cat <<'REMOTE'
+pidfile="@PIDFILE@"
+if [ -f "$pidfile" ]; then
+    pid=$(tr -d ' \t\r\n' < "$pidfile" 2>/dev/null || true)
+    case $pid in
+        '' | *[!0-9]*)
+            echo "removing invalid pidfile $pidfile" >&2
+            rm -f "$pidfile"
+            ;;
+        *)
+            if [ ! -d "/proc/$pid" ]; then
+                echo "removing stale pidfile $pidfile (pid $pid is gone)"
+                rm -f "$pidfile"
+            else
+                cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
+                case $cmdline in
+                    *knulli_webdrop* | *show_url.py*)
+                        kill -TERM "$pid" 2>/dev/null || true
+                        waited=0
+                        while [ "$waited" -lt 50 ]; do
+                            if [ ! -d "/proc/$pid" ]; then
+                                break
+                            fi
+                            state=$(awk '{print $3}' "/proc/$pid/stat" 2>/dev/null || true)
+                            if [ "$state" = "Z" ] || ! kill -0 "$pid" 2>/dev/null; then
+                                break
+                            fi
+                            sleep 0.1
+                            waited=$((waited + 1))
+                        done
+                        if kill -0 "$pid" 2>/dev/null; then
+                            state=$(awk '{print $3}' "/proc/$pid/stat" 2>/dev/null || true)
+                            if [ "$state" != "Z" ]; then
+                                kill -KILL "$pid" 2>/dev/null || true
+                                sleep 0.1
+                            fi
+                        fi
+                        echo "stopped the running app (pid $pid)"
+                        ;;
+                    *)
+                        echo "pidfile $pidfile points to an unrelated process (pid $pid); not stopping it" >&2
+                        ;;
+                esac
+                rm -f "$pidfile"
+            fi
+            ;;
+    esac
+fi
+REMOTE
+)
+    printf '%s\n' "${snippet//@PIDFILE@/$PIDFILE}"
+}
+
+# Remove knulliwebdrop from system.services, preserving all other entries.
+service_removal_script() {
+    local snippet
+    snippet=$(cat <<'REMOTE'
+command -v knulli-settings-get >/dev/null 2>&1 || { echo "knulli-settings-get not found on the console" >&2; exit 1; }
+command -v knulli-settings-set >/dev/null 2>&1 || { echo "knulli-settings-set not found on the console" >&2; exit 1; }
+current=$(knulli-settings-get system.services 2>/dev/null || true)
+if [ -n "$current" ] && printf '%s' "$current" | LC_ALL=C grep -q '[^A-Za-z0-9_.:@/ -]'; then
+    echo "unexpected system.services value: $current" >&2
+    exit 1
+fi
+new=""
+for item in $current; do
+    if [ "$item" != "@SERVICE_NAME@" ]; then
+        new="${new:+$new }$item"
+    fi
+done
+if [ "$new" = "$current" ]; then
+    echo "system.services does not list @SERVICE_NAME@"
+else
+    knulli-settings-set system.services "$new"
+    echo "system.services: $new"
+fi
+final=$(knulli-settings-get system.services 2>/dev/null || true)
+case " $final " in
+    *" @SERVICE_NAME@ "*) echo "@SERVICE_NAME@ is still in system.services: $final" >&2; exit 1 ;;
+esac
+if [ "$final" != "$new" ]; then
+    echo "system.services changed unexpectedly: expected '$new', got '$final'" >&2
+    exit 1
+fi
+REMOTE
+)
+    printf '%s\n' "${snippet//@SERVICE_NAME@/$SERVICE_NAME}"
+}
+
 # --- installation steps -----------------------------------------------------
 
 do_create_app_dir() {
     run_command "creating $APP_DIR" "mkdir -p '$APP_DIR'"
+}
+
+do_stop_legacy() {
+    local head script
+    head=$(cat <<EOF
+set -e
+if [ -f "$SERVICE_PATH" ]; then
+    if sh "$SERVICE_PATH" stop; then
+        echo "legacy service stopped"
+    else
+        echo "legacy service stop reported an error; checking the pidfile" >&2
+    fi
+else
+    echo "$SERVICE_PATH is not installed"
+fi
+EOF
+)
+    script="$head
+$(live_app_stop_script)"
+    run_script "stopping the legacy service and any running app" "$script"
+}
+
+do_read_legacy_port() {
+    local snippet script output line
+    snippet=$(cat <<'REMOTE'
+set -e
+port=""
+if [ ! -f "@APP_DIR@/config.json" ] && [ -f "@SERVICE_PATH@" ]; then
+    while IFS= read -r line; do
+        case $line in
+            PORT=*) port=${line#PORT=} ;;
+        esac
+    done < "@SERVICE_PATH@"
+fi
+printf 'LEGACY_PORT=%s\n' "$port"
+REMOTE
+)
+    script=${snippet//@APP_DIR@/$APP_DIR}
+    script=${script//@SERVICE_PATH@/$SERVICE_PATH}
+    output=$(capture_script "reading the legacy port" "$script")
+    LEGACY_PORT=''
+    while IFS= read -r line; do
+        line=${line%$'\r'}
+        case $line in
+            LEGACY_PORT=*) LEGACY_PORT=${line#LEGACY_PORT=} ;;
+        esac
+    done <<EOF
+$output
+EOF
+}
+
+do_remove_legacy() {
+    local cleanup script
+    cleanup=$(cat <<EOF
+rm -f "$SERVICE_PATH"
+rm -f "$APP_DIR/service/$SERVICE_NAME"
+rmdir "$APP_DIR/service" 2>/dev/null || true
+rm -f "$APP_DIR/token"
+EOF
+)
+    script="set -e
+$(service_removal_script)
+$cleanup"
+    run_script "removing the legacy service, registration and token" "$script"
 }
 
 do_rsync() {
@@ -264,11 +438,12 @@ do_rsync() {
         --exclude '.rsync-partial' \
         --exclude '__pycache__' \
         --exclude '*.pyc' \
+        --exclude 'service/' \
+        --exclude 'config.json' \
         --exclude 'staging' \
         --exclude 'token' \
         -e "ssh ${SSH_OPTS[*]}" \
         "$REPO_DIR/knulli_webdrop" \
-        "$REPO_DIR/service" \
         "$REPO_DIR/tools" \
         "$REPO_DIR/assets" \
         "$SSH_USER@$SSH_HOST:$APP_DIR/" < /dev/null 2>&1)
@@ -282,79 +457,76 @@ do_rsync() {
     report_output "$output"
 }
 
-do_install_service() {
-    local script
-    script=$(cat <<EOF
-set -e
-mkdir -p "$SERVICE_DIR"
-cp "$APP_DIR/service/$SERVICE_NAME" "$SERVICE_PATH"
-chmod +x "$SERVICE_PATH"
-EOF
-)
-    run_script "installing the user service" "$script"
+legacy_port_is_valid() {
+    case $1 in
+        '' | *[!0-9]* | [0-9][0-9][0-9][0-9][0-9][0-9]*) return 1 ;;
+    esac
+    local number=$((10#$1))
+    [ "$number" -ge 1024 ] && [ "$number" -le 65535 ] && [ "$number" -ne 1234 ]
 }
 
-do_enable_service() {
-    local script
-    script=$(cat <<EOF
-set -e
-command -v knulli-settings-get >/dev/null 2>&1 || { echo "knulli-settings-get not found on the console" >&2; exit 1; }
-command -v knulli-settings-set >/dev/null 2>&1 || { echo "knulli-settings-set not found on the console" >&2; exit 1; }
-current=\$(knulli-settings-get system.services 2>/dev/null || true)
-if [ -n "\$current" ] && printf '%s' "\$current" | LC_ALL=C grep -q '[^A-Za-z0-9_.:@/ -]'; then
-    echo "unexpected system.services value: \$current" >&2
-    exit 1
-fi
-case " \$current " in
-    *" $SERVICE_NAME "*)
-        echo "system.services already lists $SERVICE_NAME"
-        ;;
-    *)
-        knulli-settings-set system.services "\${current:+\$current }$SERVICE_NAME"
-        ;;
-esac
-final=\$(knulli-settings-get system.services 2>/dev/null || true)
-case " \$final " in
-    *" $SERVICE_NAME "*) echo "system.services: \$final" ;;
-    *) echo "$SERVICE_NAME is not in system.services after the change" >&2; exit 1 ;;
-esac
-EOF
-)
-    run_script "enabling $SERVICE_NAME in system.services" "$script"
-}
-
-# Restart, not start: on a reinstall the app is already running and start
-# would keep the old process, and so the old code, alive. restart stops it
-# first, and stop exits 0 when nothing is running, so this also works on a
-# fresh install.
-do_start_service() {
-    run_command "restarting the service" "$SERVICE_PATH restart"
-}
-
-# The daemon forks and reports success before the app has bound its port, and
-# on a reinstall the token file already exists, so the token alone does not
-# prove that the new process is alive: the page has to answer.
-do_wait_for_server() {
-    local script
-    script=$(cat <<EOF
-attempt=0
-code=""
-while [ "\$attempt" -lt 10 ]; do
-    code=\$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/" || true)
-    if [ "\$code" = "200" ]; then
-        break
+do_configure() {
+    local target_port=8080
+    local snippet script
+    if [ "$PORT_SET" = 1 ]; then
+        target_port=$PORT
+    elif legacy_port_is_valid "$LEGACY_PORT"; then
+        target_port=$((10#$LEGACY_PORT))
     fi
-    sleep 0.5
-    attempt=\$((attempt + 1))
-done
-if [ "\$code" != "200" ]; then
-    echo "the web app did not answer on port $PORT (last HTTP code: \${code:-none}); check $LOG_PATH on the console" >&2
-    exit 1
+    snippet=$(cat <<'REMOTE'
+set -e
+cd "@APP_DIR@"
+if [ "@PORT_SET@" = "1" ]; then
+    python3 -m knulli_webdrop.config set-port "@TARGET_PORT@" --state-dir "@APP_DIR@"
+    echo "saved port @TARGET_PORT@ in @APP_DIR@/config.json"
+elif [ -f "@APP_DIR@/config.json" ]; then
+    echo "existing @APP_DIR@/config.json preserved"
+else
+    python3 -m knulli_webdrop.config set-port "@TARGET_PORT@" --state-dir "@APP_DIR@"
+    echo "created @APP_DIR@/config.json with port @TARGET_PORT@"
 fi
-echo "the web app answers on port $PORT"
-EOF
+REMOTE
 )
-    run_script "waiting for the web app" "$script"
+    script=${snippet//@APP_DIR@/$APP_DIR}
+    script=${script//@PORT_SET@/$PORT_SET}
+    script=${script//@TARGET_PORT@/$target_port}
+    run_script "writing or preserving $APP_DIR/config.json" "$script"
+}
+
+do_check() {
+    local snippet script
+    snippet=$(cat <<'REMOTE'
+set -e
+cd "@APP_DIR@"
+python3 -m knulli_webdrop --check --state-dir "@APP_DIR@" || {
+    status=$?
+    echo "the app check failed; see @LOG_PATH@ on the console" >&2
+    exit "$status"
+}
+REMOTE
+)
+    script=${snippet//@APP_DIR@/$APP_DIR}
+    script=${script//@LOG_PATH@/$LOG_PATH}
+    run_script "checking the app with --check" "$script"
+}
+
+do_read_effective_port() {
+    local snippet script output
+    snippet=$(cat <<'REMOTE'
+set -e
+cd "@APP_DIR@"
+python3 -m knulli_webdrop.config show --state-dir "@APP_DIR@"
+REMOTE
+)
+    script=${snippet//@APP_DIR@/$APP_DIR}
+    output=$(capture_script "reading the configured port" "$script")
+    EFFECTIVE_PORT=$(printf '%s\n' "$output" \
+        | sed -n 's/.*"port": *\([0-9][0-9]*\).*/\1/p' | tail -n 1)
+    case $EFFECTIVE_PORT in
+        '' | *[!0-9]*)
+            die "cannot determine the configured port from $APP_DIR/config.json"
+            ;;
+    esac
 }
 
 do_tools_entry() {
@@ -381,13 +553,13 @@ if [ -f "\$folder/gamelist.xml" ] && grep -qF "$LAUNCHER_NAME" "\$folder/gamelis
     # Already listed: adding it again could duplicate the entry in the menu.
     echo "the game list of \$folder already has the entry"
 else
-curl -s --fail -X POST -H 'Content-Type: application/xml' --data-binary @- "$ES_API/addgames/\$system" <<'XML'
+    curl -s --fail -X POST -H 'Content-Type: application/xml' --data-binary @- "$ES_API/addgames/\$system" <<'XML'
 <?xml version="1.0"?>
 <gameList>
   <game>
     <path>./$LAUNCHER_NAME</path>
     <name>KNULLI WebDrop</name>
-    <desc>Shows the KNULLI WebDrop address and token on the console screen.</desc>
+    <desc>Starts KNULLI WebDrop and shows its address and QR code on the console screen; shows the PIN when enabled.</desc>
     <image>./images/$IMAGE_NAME</image>
     <developer>Local</developer>
     <genre>Utility</genre>
@@ -401,55 +573,24 @@ EOF
     run_script "adding the Tools entry" "$script"
 }
 
-# read_token: sets TOKEN; returns 1 while the server has not written it yet.
-read_token() {
-    init_askpass
-    local output status
-    output=$(setsid ssh "${SSH_OPTS[@]}" "$SSH_USER@$SSH_HOST" \
-        "if [ -f '$APP_DIR/token' ]; then cat '$APP_DIR/token'; else echo $NO_TOKEN_MARKER; fi" \
-        < /dev/null 2>&1)
-    status=$?
-    if [ "$status" -ne 0 ]; then
-        if [ -n "$output" ]; then
-            printf '%s\n' "$output" >&2
-        fi
-        die "reading $APP_DIR/token failed (ssh exit status $status)"
-    fi
-    output=${output%$'\n'}
-    output=${output##*$'\n'}
-    output=${output%$'\r'}
-    if [ "$output" = "$NO_TOKEN_MARKER" ]; then
-        return 1
-    fi
-    if [[ $output =~ ^[A-Za-z0-9_-]+$ ]]; then
-        TOKEN=$output
-        return 0
-    fi
-    die "unexpected content in $APP_DIR/token"
-}
-
 do_print_url() {
-    local attempt=1
-    while [ "$attempt" -le 15 ]; do
-        if read_token; then
-            break
-        fi
-        sleep 1
-        attempt=$((attempt + 1))
-    done
-    [ -n "$TOKEN" ] \
-        || die "the server did not write $APP_DIR/token (read $LOG_PATH on the console)"
+    [ -n "$EFFECTIVE_PORT" ] \
+        || die "cannot print the address: the configured port is unknown"
     printf '\n'
-    printf 'KNULLI WebDrop is installed and running on %s.\n' "$SSH_HOST"
+    printf 'KNULLI WebDrop is installed on %s.\n' "$SSH_HOST"
     printf '\n'
-    printf 'Open this address in a browser on your phone or PC:\n'
+    printf 'Open this address in a browser on your phone or PC while the app is running:\n'
     printf '\n'
-    printf '    http://%s:%s/?token=%s\n' "$SSH_HOST" "$PORT" "$TOKEN"
+    printf '    http://%s:%s/\n' "$SSH_HOST" "$EFFECTIVE_PORT"
+    printf '\n'
+    printf 'The server is not running now. On the console, open Tools > KNULLI WebDrop\n'
+    printf 'to start it and show the address and QR code (and the PIN when enabled).\n'
+    printf 'Closing that screen stops the server.\n'
     printf '\n'
     if [ "$NO_TOOLS" = 1 ]; then
         printf 'No Tools entry was created (--no-tools).\n'
     else
-        printf 'The console shows the same address under Tools > KNULLI WebDrop.\n'
+        printf 'The Tools entry was added under Tools > KNULLI WebDrop.\n'
     fi
     printf 'EmulationStation was not restarted: the new entry appears after its next\n'
     printf 'game list refresh.\n'
@@ -457,41 +598,10 @@ do_print_url() {
 
 # --- uninstall steps --------------------------------------------------------
 
-do_stop_service() {
+do_remove_service_entry() {
     local script
-    script=$(cat <<EOF
-set -e
-if [ -f "$SERVICE_PATH" ]; then
-    sh "$SERVICE_PATH" stop
-else
-    echo "$SERVICE_PATH is not installed"
-fi
-EOF
-)
-    run_script "stopping the service" "$script"
-}
-
-do_disable_service() {
-    local script
-    script=$(cat <<EOF
-set -e
-command -v knulli-settings-get >/dev/null 2>&1 || { echo "knulli-settings-get not found on the console" >&2; exit 1; }
-command -v knulli-settings-set >/dev/null 2>&1 || { echo "knulli-settings-set not found on the console" >&2; exit 1; }
-current=\$(knulli-settings-get system.services 2>/dev/null || true)
-new=""
-for item in \$current; do
-    if [ "\$item" != "$SERVICE_NAME" ]; then
-        new="\${new:+\$new }\$item"
-    fi
-done
-if [ "\$new" = "\$current" ]; then
-    echo "system.services does not list $SERVICE_NAME"
-else
-    knulli-settings-set system.services "\$new"
-    echo "system.services: \$new"
-fi
-EOF
-)
+    script="set -e
+$(service_removal_script)"
     run_script "removing $SERVICE_NAME from system.services" "$script"
 }
 
@@ -548,10 +658,10 @@ preflight
 printf 'knulli-webdrop: %s@%s, port %s\n' "$SSH_USER" "$SSH_HOST" "$PORT"
 
 if [ "$UNINSTALL" = 1 ]; then
-    step "stop the service" do_stop_service
-    step "remove $SERVICE_NAME from system.services" do_disable_service
-    step "delete $SERVICE_PATH" do_delete_service
-    step "delete $APP_DIR with its token and staging files" do_delete_app
+    step "stop the app and any legacy service" do_stop_legacy
+    step "remove $SERVICE_NAME from system.services" do_remove_service_entry
+    step "delete legacy $SERVICE_PATH" do_delete_service
+    step "delete $APP_DIR with its config and staging files" do_delete_app
     step "remove the Tools launcher, its icon and its gamelist.xml entry" do_remove_tools_entry
     if [ "$DRY_RUN" = 1 ]; then
         exit 0
@@ -562,12 +672,14 @@ if [ "$UNINSTALL" = 1 ]; then
 fi
 
 step "create $APP_DIR on the console" do_create_app_dir
-step "copy knulli_webdrop/, service/, tools/ and assets/ to $APP_DIR" do_rsync
-step "install the user service $SERVICE_PATH" do_install_service
-step "enable $SERVICE_NAME in system.services" do_enable_service
-step "restart the service (or start it when stopped)" do_start_service
-step "wait for the web app to answer on port $PORT" do_wait_for_server
+step "stop any legacy service or running app" do_stop_legacy
+step "capture the legacy port for migration" do_read_legacy_port
+step "remove the legacy service registration and files" do_remove_legacy
+step "copy knulli_webdrop/, tools/ and assets/ to $APP_DIR" do_rsync
+step "write or preserve $APP_DIR/config.json" do_configure
+step "verify the app with python3 -m knulli_webdrop --check" do_check
 if [ "$NO_TOOLS" = 0 ]; then
     step "add the Tools entry in the first existing folder among $TOOLS_FOLDERS" do_tools_entry
 fi
-step "read the token and print the address" do_print_url
+step "read the configured port" do_read_effective_port
+step "print the address and instructions" do_print_url
