@@ -129,6 +129,11 @@ preflight() {
         command -v "$tool" >/dev/null 2>&1 \
             || die "$tool is not installed on this PC, and it is required to reach the console"
     done
+    # Uninstall works from the remote files alone: it copies nothing and
+    # prints no URL, so it needs neither the local files nor the port check.
+    if [ "$UNINSTALL" = 1 ]; then
+        return 0
+    fi
     for path in knulli_webdrop "service/$SERVICE_NAME" "tools/$LAUNCHER_NAME" \
         tools/show_url.py "assets/$IMAGE_NAME"; do
         [ -e "$REPO_DIR/$path" ] \
@@ -304,6 +309,32 @@ do_start_service() {
     run_command "starting the service" "$SERVICE_PATH start"
 }
 
+# The daemon forks and reports success before the app has bound its port, and
+# on a reinstall the token file already exists, so the token alone does not
+# prove that the new process is alive: the page has to answer.
+do_wait_for_server() {
+    local script
+    script=$(cat <<EOF
+attempt=0
+code=""
+while [ "\$attempt" -lt 10 ]; do
+    code=\$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/" || true)
+    if [ "\$code" = "200" ]; then
+        break
+    fi
+    sleep 0.5
+    attempt=\$((attempt + 1))
+done
+if [ "\$code" != "200" ]; then
+    echo "the web app did not answer on port $PORT (last HTTP code: \${code:-none}); check $LOG_PATH on the console" >&2
+    exit 1
+fi
+echo "the web app answers on port $PORT"
+EOF
+)
+    run_script "waiting for the web app" "$script"
+}
+
 do_tools_entry() {
     local script
     script=$(cat <<EOF
@@ -324,11 +355,11 @@ mkdir -p "\$folder/images"
 cp "$APP_DIR/tools/$LAUNCHER_NAME" "\$folder/$LAUNCHER_NAME"
 chmod +x "\$folder/$LAUNCHER_NAME"
 cp "$APP_DIR/assets/$IMAGE_NAME" "\$folder/images/$IMAGE_NAME"
-if [ -f "\$folder/gamelist.xml" ] && grep -q "$LAUNCHER_NAME" "\$folder/gamelist.xml"; then
+if [ -f "\$folder/gamelist.xml" ] && grep -qF "$LAUNCHER_NAME" "\$folder/gamelist.xml"; then
     # Already listed: adding it again could duplicate the entry in the menu.
     echo "the game list of \$folder already has the entry"
 else
-curl -s -X POST -H 'Content-Type: application/xml' --data-binary @- "$ES_API/addgames/\$system" <<'XML'
+curl -s --fail -X POST -H 'Content-Type: application/xml' --data-binary @- "$ES_API/addgames/\$system" <<'XML'
 <?xml version="1.0"?>
 <gameList>
   <game>
@@ -471,8 +502,8 @@ for folder in $TOOLS_FOLDERS; do
     system="\${folder##*/}"
     rm -f "\$folder/$LAUNCHER_NAME" "\$folder/images/$IMAGE_NAME"
     if [ ! -e "\$folder/$LAUNCHER_NAME" ] && [ -f "\$folder/gamelist.xml" ] \
-        && grep -q "$LAUNCHER_NAME" "\$folder/gamelist.xml"; then
-        curl -s -X POST -H 'Content-Type: application/xml' --data-binary @- "$ES_API/removegames/\$system" <<'XML'
+        && grep -qF "$LAUNCHER_NAME" "\$folder/gamelist.xml"; then
+        curl -s --fail -X POST -H 'Content-Type: application/xml' --data-binary @- "$ES_API/removegames/\$system" <<'XML'
 <?xml version="1.0"?>
 <gameList>
   <game>
@@ -513,6 +544,7 @@ step "copy knulli_webdrop/, service/, tools/ and assets/ to $APP_DIR" do_rsync
 step "install the user service $SERVICE_PATH" do_install_service
 step "enable $SERVICE_NAME in system.services" do_enable_service
 step "start the service" do_start_service
+step "wait for the web app to answer on port $PORT" do_wait_for_server
 if [ "$NO_TOOLS" = 0 ]; then
     step "add the Tools entry in the first existing folder among $TOOLS_FOLDERS" do_tools_entry
 fi

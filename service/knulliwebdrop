@@ -5,8 +5,10 @@
 # Usage: knulliwebdrop {start|stop|restart|status}
 
 APP=/userdata/system/tools/knulli-webdrop
-PIDFILE=/var/run/knulliwebdrop.pid
-LOG=/userdata/system/logs/knulli-webdrop.log
+# PIDFILE and LOG may be overridden from the environment for the test suite;
+# by default they point at the paths the service uses on the console.
+PIDFILE="${KNULLI_WEBDROP_PIDFILE:-/var/run/knulliwebdrop.pid}"
+LOG="${KNULLI_WEBDROP_LOG:-/userdata/system/logs/knulli-webdrop.log}"
 PORT=8080
 
 # is_running: true when the pidfile exists and its process is alive.

@@ -7,6 +7,7 @@ stubs that record whether they were called.
 
 import ast
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -23,7 +24,7 @@ SHOW_URL = REPO / "tools" / "show_url.py"
 README = REPO / "README.md"
 
 # Folders whose contents the installer could create or change on this machine.
-WATCHED_FOLDERS = ("service", "tools", "assets")
+WATCHED_FOLDERS = ("service", "tools", "assets", "knulli_webdrop", "tests")
 
 
 def run(argv, **kwargs):
@@ -53,6 +54,109 @@ def error_lines(result):
     """The lines of a command's output that start with ERROR:."""
     output = result.stdout + result.stderr
     return [line for line in output.splitlines() if line.startswith("ERROR:")]
+
+
+SSH_STUB = '''#!__PYTHON__
+import os
+import subprocess
+import sys
+
+with open(os.environ["STUB_SSH_LOG"], "a", encoding="utf-8") as handle:
+    handle.write(repr(sys.argv[1:]) + "\\n")
+
+args = sys.argv[1:]
+index = 0
+while index < len(args) and args[index].startswith("-"):
+    if args[index] == "-o":
+        index += 2
+    else:
+        index += 1
+index += 1  # the user@host argument
+rest = args[index:]
+
+root = os.environ["STUB_ROOT"]
+
+
+def rewrite(text):
+    return text.replace("/userdata", root + "/userdata").replace("/var/run", root + "/var/run")
+
+
+env = dict(os.environ)
+env["PATH"] = os.environ["STUB_BIN"] + os.pathsep + env.get("PATH", "")
+if rest == ["sh -s"]:
+    script = rewrite(sys.stdin.read())
+    completed = subprocess.run(["sh", "-s"], input=script, text=True, env=env)
+else:
+    command = " ".join(rewrite(part) for part in rest)
+    completed = subprocess.run(["sh", "-c", command], env=env)
+sys.exit(completed.returncode)
+'''
+
+CURL_STUB = '''#!__PYTHON__
+import os
+import sys
+
+args = sys.argv[1:]
+with open(os.environ["STUB_CURL_LOG"], "a", encoding="utf-8") as handle:
+    handle.write(repr(args) + "\\n")
+
+if "--data-binary" in args:
+    sys.stdin.read()
+
+url = args[-1] if args else ""
+if "%{http_code}" in args:
+    sys.stdout.write(os.environ.get("STUB_POLL_CODE", "200"))
+    sys.exit(0)
+if "addgames" in url and "--fail" in args and os.environ.get("STUB_ADDGAMES_EXIT"):
+    sys.exit(int(os.environ["STUB_ADDGAMES_EXIT"]))
+if "removegames" in url and "--fail" in args and os.environ.get("STUB_REMOVEGAMES_EXIT"):
+    sys.exit(int(os.environ["STUB_REMOVEGAMES_EXIT"]))
+sys.exit(0)
+'''
+
+SETTINGS_GET_STUB = '''#!__PYTHON__
+import os
+import sys
+
+conf = os.path.join(os.environ["STUB_ROOT"], "userdata", "system", "batocera.conf")
+key = sys.argv[1]
+value = None
+try:
+    with open(conf, encoding="utf-8") as handle:
+        for line in handle:
+            line = line.rstrip("\\n")
+            if line.startswith(key + "="):
+                value = line[len(key) + 1:]
+except OSError:
+    pass
+if value is None:
+    sys.exit(1)
+sys.stdout.write(value + "\\n")
+'''
+
+SETTINGS_SET_STUB = '''#!__PYTHON__
+import os
+import sys
+
+conf = os.path.join(os.environ["STUB_ROOT"], "userdata", "system", "batocera.conf")
+key, value = sys.argv[1], sys.argv[2]
+lines = []
+if os.path.exists(conf):
+    with open(conf, encoding="utf-8") as handle:
+        lines = [line.rstrip("\\n") for line in handle]
+result = []
+written = False
+for line in lines:
+    if line.startswith(key + "="):
+        result.append(key + "=" + value)
+        written = True
+    else:
+        result.append(line)
+if not written:
+    result.append(key + "=" + value)
+with open(conf, "w", encoding="utf-8") as handle:
+    handle.write("\\n".join(result) + "\\n")
+'''
 
 
 class _MessageBoxRecorder(BaseHTTPRequestHandler):
@@ -238,6 +342,128 @@ class ServiceScriptTests(unittest.TestCase):
         self.assertIn(result.stdout.strip(), ("en marcha", "parado"))
 
 
+class ServiceLifecycleTests(unittest.TestCase):
+    """The service script drives start-stop-daemon with the pinned arguments."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.calls = self.tmp / "calls"
+        # mkdir is stubbed so that "start" never creates /userdata on this PC.
+        self.write_stub(
+            "mkdir",
+            "#!/bin/sh\n"
+            f'printf "mkdir %s\\n" "$*" >> "{self.calls}"\n'
+            "exit 0\n",
+        )
+        self.write_stub(
+            "start-stop-daemon",
+            "#!/bin/sh\n"
+            f'printf "start-stop-daemon %s\\n" "$*" >> "{self.calls}"\n'
+            'case " $* " in\n'
+            '    *" --status "*) exit "${STUB_STATUS_EXIT:-1}" ;;\n'
+            '    *" --start "*) exit "${STUB_START_EXIT:-0}" ;;\n'
+            '    *" --stop "*) exit "${STUB_STOP_EXIT:-0}" ;;\n'
+            "esac\n"
+            "exit 0\n",
+        )
+
+    def write_stub(self, name, body):
+        path = self.bin / name
+        path.write_text(body, encoding="utf-8")
+        path.chmod(0o755)
+
+    def environment(self, **overrides):
+        env = dict(os.environ)
+        env["PATH"] = f"{self.bin}{os.pathsep}{env.get('PATH', '')}"
+        env["STUB_STATUS_EXIT"] = "1"
+        env.update(overrides)
+        return env
+
+    def service(self, *args, **overrides):
+        return run(["sh", "service/knulliwebdrop", *args], env=self.environment(**overrides))
+
+    def recorded(self):
+        if not self.calls.exists():
+            return []
+        return self.calls.read_text(encoding="utf-8").splitlines()
+
+    def test_start_uses_the_pinned_paths_and_arguments(self):
+        result = self.service("start")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        calls = self.recorded()
+        self.assertIn("mkdir -p /userdata/system/logs", calls)
+        self.assertIn(
+            "start-stop-daemon --start --quiet --background --make-pidfile "
+            "--pidfile /var/run/knulliwebdrop.pid "
+            "--chdir /userdata/system/tools/knulli-webdrop "
+            "--output /userdata/system/logs/knulli-webdrop.log "
+            "--exec /usr/bin/python3 -- -m knulli_webdrop --port 8080",
+            calls,
+        )
+
+    def test_start_when_already_running_does_not_start_a_second_copy(self):
+        pidfile = self.tmp / "knulliwebdrop.pid"
+        pidfile.write_text("123\n", encoding="utf-8")
+        result = self.service(
+            "start", KNULLI_WEBDROP_PIDFILE=str(pidfile), STUB_STATUS_EXIT="0"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "knulli-webdrop ya está en marcha")
+        calls = self.recorded()
+        self.assertIn(f"start-stop-daemon --status --pidfile {pidfile}", calls)
+        self.assertFalse(any(" --start " in line for line in calls), calls)
+
+    def test_start_over_a_stale_pidfile_still_starts(self):
+        pidfile = self.tmp / "knulliwebdrop.pid"
+        pidfile.write_text("123\n", encoding="utf-8")
+        result = self.service(
+            "start", KNULLI_WEBDROP_PIDFILE=str(pidfile), STUB_STATUS_EXIT="1"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any(" --start " in line for line in self.recorded()))
+
+    def test_stop_invokes_stop_with_remove_pidfile(self):
+        pidfile = self.tmp / "knulliwebdrop.pid"
+        pidfile.write_text("123\n", encoding="utf-8")
+        result = self.service("stop", KNULLI_WEBDROP_PIDFILE=str(pidfile))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            f"start-stop-daemon --stop --quiet --pidfile {pidfile} --remove-pidfile",
+            self.recorded(),
+        )
+
+    def test_restart_stops_then_starts(self):
+        pidfile = self.tmp / "knulliwebdrop.pid"
+        pidfile.write_text("123\n", encoding="utf-8")
+        result = self.service("restart", KNULLI_WEBDROP_PIDFILE=str(pidfile))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.recorded()
+        stop_line = (
+            f"start-stop-daemon --stop --quiet --pidfile {pidfile} --remove-pidfile"
+        )
+        starts = [line for line in calls if " --start " in line]
+        self.assertIn(stop_line, calls)
+        self.assertEqual(len(starts), 1, calls)
+        self.assertLess(calls.index(stop_line), calls.index(starts[0]))
+
+    def test_status_reports_running_and_stopped(self):
+        pidfile = self.tmp / "knulliwebdrop.pid"
+        stopped = self.service("status", KNULLI_WEBDROP_PIDFILE=str(pidfile))
+        self.assertEqual(stopped.returncode, 0, stopped.stderr)
+        self.assertEqual(stopped.stdout.strip(), "parado")
+        pidfile.write_text("123\n", encoding="utf-8")
+        running = self.service(
+            "status", KNULLI_WEBDROP_PIDFILE=str(pidfile), STUB_STATUS_EXIT="0"
+        )
+        self.assertEqual(running.returncode, 0, running.stderr)
+        self.assertEqual(running.stdout.strip(), "en marcha")
+
+
 class ShowUrlTests(unittest.TestCase):
     """show_url.py must print the address and hand it to EmulationStation."""
 
@@ -295,6 +521,166 @@ class ShowUrlTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("token", result.stdout.lower())
         self.assertNotIn("http://", result.stdout)
+
+    def test_with_a_non_utf8_token_it_reports_a_missing_token(self):
+        (self.state / "token").write_bytes(b"\xff\xfe\x00bad")
+        result = self.run_show_url(f"http://127.0.0.1:{self.closed_port()}")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("token", result.stdout.lower())
+        self.assertNotIn("http://", result.stdout)
+
+
+class RemoteInstallTests(unittest.TestCase):
+    """install.sh runs its remote scripts against a temporary fake console.
+
+    The ssh stub executes the remote script locally with /userdata and /var/run
+    rewritten into a temporary root, so the real remote steps (settings, service
+    start, EmulationStation API calls) can be observed without a console.
+    """
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.root = self.tmp / "root"
+        self.root.mkdir()
+        self.tmpdir = self.tmp / "tmp"
+        self.tmpdir.mkdir()
+        self.ssh_log = self.tmp / "ssh.log"
+        self.curl_log = self.tmp / "curl.log"
+        python = sys.executable
+        self.write_stub("setsid", '#!/bin/sh\nexec "$@"\n')
+        self.write_stub("rsync", "#!/bin/sh\nexit 0\n")
+        self.write_stub(
+            "start-stop-daemon",
+            '#!/bin/sh\ncase " $* " in *" --status "*) exit 1 ;; esac\nexit 0\n',
+        )
+        for name, body in (
+            ("ssh", SSH_STUB),
+            ("curl", CURL_STUB),
+            ("knulli-settings-get", SETTINGS_GET_STUB),
+            ("knulli-settings-set", SETTINGS_SET_STUB),
+        ):
+            self.write_stub(name, body.replace("__PYTHON__", python))
+
+    def write_stub(self, name, body):
+        path = self.bin / name
+        path.write_text(body, encoding="utf-8")
+        path.chmod(0o755)
+
+    def environment(self, **overrides):
+        env = dict(os.environ)
+        env["PATH"] = f"{self.bin}{os.pathsep}{env.get('PATH', '')}"
+        env["TMPDIR"] = str(self.tmpdir)
+        env["STUB_ROOT"] = str(self.root)
+        env["STUB_BIN"] = str(self.bin)
+        env["STUB_SSH_LOG"] = str(self.ssh_log)
+        env["STUB_CURL_LOG"] = str(self.curl_log)
+        env.update(overrides)
+        return env
+
+    def build_fake_console(self):
+        """An installed app tree and settings file inside the temporary root."""
+        userdata = self.root / "userdata"
+        app = userdata / "system" / "tools" / "knulli-webdrop"
+        for sub in ("service", "tools", "assets"):
+            (app / sub).mkdir(parents=True)
+        service_text = SERVICE.read_text(encoding="utf-8")
+        service_text = service_text.replace("/userdata", str(userdata)).replace(
+            "/var/run", str(self.root / "var")
+        )
+        (app / "service" / "knulliwebdrop").write_text(service_text, encoding="utf-8")
+        shutil.copy(LAUNCHER, app / "tools" / LAUNCHER.name)
+        (app / "assets" / "knulli-webdrop.png").write_bytes(b"PNG")
+        (userdata / "system" / "services").mkdir(parents=True)
+        (userdata / "system" / "batocera.conf").write_text(
+            "system.services=other-service\n", encoding="utf-8"
+        )
+        (userdata / "roms" / "tools").mkdir(parents=True)
+        (self.root / "var" / "run").mkdir(parents=True)
+        return userdata
+
+    def install(self, *args, **overrides):
+        return run(
+            ["bash", "install.sh", "--host", "127.0.0.1", *args],
+            env=self.environment(**overrides),
+        )
+
+    def curl_calls(self):
+        if not self.curl_log.exists():
+            return []
+        return [
+            ast.literal_eval(line)
+            for line in self.curl_log.read_text(encoding="utf-8").splitlines()
+        ]
+
+    def test_a_failing_addgames_post_makes_the_installer_fail(self):
+        self.build_fake_console()
+        result = self.install(STUB_ADDGAMES_EXIT="22")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        errors = error_lines(result)
+        self.assertTrue(errors, result.stdout + result.stderr)
+        self.assertIn("adding the Tools entry", errors[0])
+        calls = self.curl_calls()
+        self.assertTrue(any("%{http_code}" in args for args in calls), calls)
+        addgames = [args for args in calls if any("addgames" in arg for arg in args)]
+        self.assertEqual(len(addgames), 1, calls)
+        self.assertIn("-s", addgames[0])
+        self.assertIn("--fail", addgames[0])
+        self.assertIn("http://127.0.0.1:1234/addgames/tools", addgames[0])
+
+    def test_uninstall_ignores_a_gamelist_entry_that_only_matches_as_a_regex(self):
+        userdata = self.build_fake_console()
+        tools = userdata / "roms" / "tools"
+        shutil.copy(LAUNCHER, tools / LAUNCHER.name)
+        (tools / "gamelist.xml").write_text(
+            '<?xml version="1.0"?>\n'
+            "<gameList><game><path>./KNULLI WebDropXsh</path></game></gameList>\n",
+            encoding="utf-8",
+        )
+        app_service = userdata / "system" / "tools" / "knulli-webdrop" / "service"
+        shutil.copy(
+            app_service / "knulliwebdrop",
+            userdata / "system" / "services" / "knulliwebdrop",
+        )
+        result = self.install("--uninstall")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(error_lines(result), [], result.stdout + result.stderr)
+        calls = self.curl_calls()
+        self.assertFalse(
+            any("removegames" in arg for args in calls for arg in args), calls
+        )
+
+    def test_a_failing_removegames_post_makes_uninstall_fail(self):
+        userdata = self.build_fake_console()
+        tools = userdata / "roms" / "tools"
+        shutil.copy(LAUNCHER, tools / LAUNCHER.name)
+        (tools / "images").mkdir()
+        (tools / "images" / "knulli-webdrop.png").write_bytes(b"PNG")
+        (tools / "gamelist.xml").write_text(
+            '<?xml version="1.0"?>\n'
+            "<gameList><game><path>./KNULLI WebDrop.sh</path>"
+            "<name>KNULLI WebDrop</name></game></gameList>\n",
+            encoding="utf-8",
+        )
+        app_service = userdata / "system" / "tools" / "knulli-webdrop" / "service"
+        shutil.copy(
+            app_service / "knulliwebdrop",
+            userdata / "system" / "services" / "knulliwebdrop",
+        )
+        result = self.install("--uninstall", "--port", "9999", STUB_REMOVEGAMES_EXIT="22")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        errors = error_lines(result)
+        self.assertTrue(errors, result.stdout + result.stderr)
+        self.assertIn("removing the Tools entry", errors[0])
+        calls = self.curl_calls()
+        removegames = [args for args in calls if any("removegames" in arg for arg in args)]
+        self.assertEqual(len(removegames), 1, calls)
+        self.assertIn("-s", removegames[0])
+        self.assertIn("--fail", removegames[0])
+        self.assertIn("http://127.0.0.1:1234/removegames/tools", removegames[0])
 
 
 if __name__ == "__main__":

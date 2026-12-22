@@ -20,22 +20,20 @@ NO_TOKEN = "El servicio no está en marcha: no se encuentra el token."
 
 def lan_address() -> str:
     """Return the address that other devices on the same network can reach."""
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         # Connecting a UDP socket sends nothing: it only picks the route.
-        sock.connect(("8.8.8.8", 80))
-        return sock.getsockname()[0]
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("8.8.8.8", 80))
+            return sock.getsockname()[0]
     except OSError:
         return "127.0.0.1"
-    finally:
-        sock.close()
 
 
 def read_token(state_dir: Path) -> str | None:
-    """Return the token written by the server, or None when it is missing."""
+    """Return the token written by the server, or None when it is unreadable."""
     try:
         token = (state_dir / "token").read_text(encoding="utf-8").strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     return token or None
 

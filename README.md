@@ -15,7 +15,8 @@ EmulationStation about it, so the new games show up without a rescan.
 - You can always override the system, per file, before and after the upload.
 - It starts with the console as a KNULLI user service and has an entry in the
   Tools menu that shows the address and the token on the screen.
-- It never modifies or deletes a ROM that is already on the console.
+- It never modifies or deletes a ROM that is already on the console without
+  asking: a name conflict is reported and you choose whether to replace it.
 
 The web page and the messages the server returns (`reason`, `warnings`) are in
 Spanish; the code and this document are in English.
@@ -127,7 +128,9 @@ On the console:
 ```
 
 The installer prints each step and ends with the address to open. When something
-fails it prints a line that starts with `ERROR:` and stops.
+fails it prints a line that starts with `ERROR:` and stops. After starting the
+service it checks that the app answers on port 8080 and stops with an `ERROR:`
+line that points at `/userdata/system/logs/knulli-webdrop.log` when it does not.
 
 ### Options
 
@@ -149,6 +152,10 @@ fails it prints a line that starts with `ERROR:` and stops.
   `staging/` folder there, and the installer never overwrites them.
 - `/userdata/system/services/knulliwebdrop` — the user service that starts the
   app at boot, with the executable bit.
+- `/userdata/system/logs/knulli-webdrop.log` — created by the service when it
+  starts; it holds the output and errors of the app.
+- `/var/run/knulliwebdrop.pid` — the pidfile the service keeps while the app is
+  running (in RAM, removed when it stops).
 - `system.services` — `knulliwebdrop` is appended to the list; the entries that
   were already there are kept.
 - The Tools entry — `KNULLI WebDrop.sh` and `images/knulli-webdrop.png` in the
