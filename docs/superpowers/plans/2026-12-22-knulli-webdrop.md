@@ -120,8 +120,8 @@
   - `test_owners_are_sorted_system_ids`: `table.owners("sfc") == ("satellaview", "snes", "snes-msu1", "sufami")`; `table.owners("bin") == ("adam", "atari800", "colecovision", "megadrive", "pcengine", "sega32x")`; `table.owners("gen") == ("megadrive",)`.
   - `test_owners_is_case_insensitive_and_strips_dot`: `table.owners("SFC") == table.owners("sfc") == table.owners(".sfc")`; `table.owners("txt") == ()`.
   - `test_accepts`: `table.accepts("snes", "zip")`; `not table.accepts("psx", "zip")`; `not table.accepts("nope", "zip")`; `table.accepts("megadrive", ".BIN")`.
-  - `test_ids_sorted_by_display_name`: `table.ids()[0] == "adam"`; `table.ids()[-1] == "zxspectrum"`; `table.get("snes").name == "Super Nintendo Entertainment System"`.
-  - `test_later_file_overrides_extensions`: write a temp cfg with `<system><name>c64</name><extension>.d64 .tap</extension></system>`; `load_system_table([FIXTURE, override], ROMS)` → `owners("t64") == ()`, `owners("tap") == ("c64",)`, `get("c64").name == "Commodore 64"` (fullname kept).
+  - `test_ids_sorted_by_display_name`: `table.ids()[0] == "archimedes"`; `table.ids()[-1] == "zx81"`; `table.get("snes").name == "Super Nintendo Entertainment System"`.
+  - `test_later_file_overrides_extensions`: write a temp cfg with `<system><name>c64</name><extension>.d64 .tap</extension></system>`; `load_system_table([FIXTURE, override], ROMS)` → `table.accepts("c64", "tap")`, `not table.accepts("c64", "t64")`, `table.get("c64").extensions == ("d64", "tap")`, `table.get("c64").name == "Commodore 64"` (fullname kept), and `table.owners("t64") == ("c20", "pet")`.
   - `test_invalid_xml_names_the_file`: a temp file containing `<systemList>` → `assertRaisesRegex(ValueError, "broken.cfg")`.
   - `test_no_systems_raises`: a cfg with only `<system><name>x</name><extension>.x</extension><path>/elsewhere/x</path></system>` → `assertRaisesRegex(ValueError, "no systems")`.
 - [ ] **Step 3: Run the tests and confirm they fail** (`python3 -m unittest tests.test_systems -v`; expected: import error for `knulli_webdrop.systems`).
@@ -178,7 +178,7 @@ SIGNATURES = (
 )
 ```
 
-**Imports:** `classify.py` imports the archive module as `from . import archives` (tests patch `knulli_webdrop.classify.archives.inner_names`).
+**Imports:** `classify.py` does not import the archive module until Task 4, which adds `from . import archives` at its top (tests patch `knulli_webdrop.classify.archives.inner_names`).
 
 **Rules for `Classifier.__init__`:** keep a DEFAULTS entry only when `DEFAULTS[ext] in table.owners(ext)`; keep a SIGNATURES entry only when `table.accepts(system, ext)` for at least one of its extensions. Store the filtered tables on the instance.
 
@@ -198,7 +198,7 @@ SIGNATURES = (
   - `test_shared_extension_with_default_is_probable`: `classify_name("Game.sfc")` → `("snes", "probable")`, `candidates == ("satellaview", "snes", "snes-msu1", "sufami")`.
   - `test_shared_extension_without_default_is_ambiguous`: `classify_name("Game.bin")` → `(None, "ambiguous")`, `candidates == ("adam", "atari800", "colecovision", "megadrive", "pcengine", "sega32x")`.
   - `test_md_is_never_megadrive_by_name`: `classify_name("notes.md")` → `(None, "unknown")`.
-  - `test_default_dropped_when_system_missing`: `Classifier(SystemTable([System("snes-msu1", "MSU1", ("sfc",))]))` → `classify_name("Game.sfc")` → `(None, "ambiguous")`.
+  - `test_default_dropped_when_system_missing`: `Classifier(SystemTable([System("snes-msu1", "MSU1", ("sfc",)), System("sufami", "Sufami Turbo", ("sfc",))]))` → `classify_name("Game.sfc")` → `(None, "ambiguous")`.
   - `test_inspect_flag`: `classify_name("Game.zip").to_json()["inspect"] is True`; `classify_name("Game.nes").to_json()["inspect"] is False`.
   - `test_to_json_keys`: `set(to_json()) == {"system", "confidence", "reason", "candidates", "warnings", "inspect"}`; `candidates` and `warnings` are lists.
 - [ ] **Step 2: Run the tests and confirm they fail.**
@@ -224,7 +224,7 @@ SIGNATURES = (
 - Shared clean-up for both: drop entries ending in `/`; drop anything whose path contains `__MACOSX/` or starts with `__MACOSX/`; drop base names starting with `._`; drop `.DS_Store`, `Thumbs.db`, `desktop.ini` (case-insensitive); replace `\` with `/` and take the base name; keep the original order; drop duplicates.
 - zip: open with `zipfile.ZipFile(path)`; `zipfile.BadZipFile` or `OSError` → `ArchiveError("El .zip está corrupto.")`. If any entry has `flag_bits & 0x1` → `ArchiveError("El .zip está cifrado.")`. If the archive has more than 5000 file entries → `ArchiveError("El .zip tiene demasiados archivos.")` (check `len(infolist())` right after opening). If no file entry remains after clean-up → `ArchiveError("El .zip está vacío.")`.
 - 7z: binary is `7zr` if `shutil.which("7zr")` else `7z` if `shutil.which("7z")` else `ArchiveError("No se puede inspeccionar .7z en esta consola.")`. Run `subprocess.run([binary, "l", "-slt", "-sccUTF-8", str(path)], cwd="/usr/bin", capture_output=True, timeout=30)`; decode stdout as UTF-8 with `errors="replace"`. `FileNotFoundError`/`subprocess.TimeoutExpired`/non-zero return code → `ArchiveError("El .7z está corrupto o cifrado.")`. Parse with `parse_7z_list`; empty → `ArchiveError("El .7z está vacío.")`.
-- `parse_7z_list(text)`: consider only the lines after the first line that is exactly `----------`; an entry starts at a line beginning `Path = `; it is a folder when its block contains a line `Folder = +`; stop at the next `----------` line.
+- `parse_7z_list(text)`: consider only the lines after the first line that is exactly `----------`; an entry starts at a line beginning `Path = `; it is a folder when its block contains a line `Folder = +` or a line `Attributes = ` whose value starts with `D` (7-Zip 17.05 uses the first, 26.x the second); stop at the next `----------` line.
 
 - [ ] **Step 1: Write the failing tests** in `tests/test_archives.py` (zip fixtures built in a temp dir with `zipfile`):
   - `test_zip_single_file`: zip with `Game.sfc` → `["Game.sfc"]`.
@@ -234,7 +234,7 @@ SIGNATURES = (
   - `test_zip_corrupt`: a file named `x.zip` containing `b"not a zip"` → `assertRaisesRegex(ArchiveError, "corrupto")`.
   - `test_zip_too_many_entries`: 5001 empty entries → `assertRaisesRegex(ArchiveError, "demasiados")`.
   - `test_not_an_archive`: a `.txt` file → `assertRaisesRegex(ArchiveError, "No es un archivo comprimido")`.
-  - `test_parse_7z_list`: feed this text → `["Game.gba", "docs/readme.txt"]`:
+  - `test_parse_7z_list`: feed this text → `["Gem Smashers.gba", "docs/readme.txt"]`:
 
 ```
 7-Zip (a) [64] 17.05 : Copyright (c) 1999-2021 Igor Pavlov
@@ -266,8 +266,9 @@ Folder = -
 Everything is Ok
 ```
   - `test_parse_7z_list_empty`: text with no entries after the separator → `[]`.
+  - `test_parse_7z_list_attributes_d`: an entry block `Path = docs` followed by `Attributes = D....` is treated as a folder and not listed.
   - `test_7z_missing_binary_is_reported`: patch `shutil.which` to return `None` → `inner_names(Path("x.7z"))` raises `ArchiveError` mentioning `.7z`.
-  - `test_7z_integration` (skip unless `shutil.which("7zr")`): build a zip, run `7zr a` on it... only if `7zr` exists; assert the listed name.
+  - `test_7z_integration` (skip unless `shutil.which("7zr")`): in a temp dir write `Game.gb` with a few bytes, run `7zr a game.7z Game.gb`, then `inner_names(dir / "game.7z") == ["Game.gb"]`.
 - [ ] **Step 2: Run the tests and confirm they fail.**
 - [ ] **Step 3: Implement `knulli_webdrop/archives.py`.**
 - [ ] **Step 4: Run `python3 -m unittest tests.test_archives -v`**; expected: all OK (one may skip).
@@ -291,15 +292,15 @@ Everything is Ok
   3. Else if `path.stat().st_size == 0`: return `base` (never inspect an empty file).
   4. Else: `hit = self._signature(ext, header)`; if `hit` and `table.accepts(hit.system, ext)` → `Decision(hit.system, hit.confidence, f"La cabecera del archivo indica {display}.", base.candidates)`; else return `base`.
   5. For an archive decision with a system: if `not table.accepts(system, container_ext)` add the warning `f"{display} no acepta .{container_ext}: extrae el archivo y sube su contenido."`.
-- `_signature(ext, header)`: first the ISO rule — for `ext in ("iso", "bin", "img")` and each offset in `(0x8001, 0x9311, 0x9319)`, if `header[offset:offset + 5] == b"CD001"`: `sysid = header[offset + 7:offset + 39]`; `sysid.startswith(b"PLAYSTATION")` → `("psx", "certain")`; `sysid.startswith(b"PSP GAME")` → `("psp", "certain")`. Then the SIGNATURES table: first entry whose extensions contain `ext` and whose magic matches at its offset → `(system, confidence)`. None if nothing matches.
-- `_from_inner(container_ext, names, reader)`:
+- `_signature(ext, header)`: first the ISO rule — for `ext in ("iso", "bin", "img")` and each offset in `(0x8001, 0x9311, 0x9319)`, if `header[offset:offset + 5] == b"CD001"`: `sysid = header[offset + 6:offset + 38]` (the 32-byte System Identifier of the Primary Volume Descriptor, which starts at the volume descriptor's byte 7); `sysid.startswith(b"PLAYSTATION")` → `("psx", "certain")`; `sysid.startswith(b"PSP GAME")` → `("psp", "certain")`. Then the SIGNATURES table: first entry whose extensions contain `ext` and whose magic matches at its offset → `(system, confidence)`. None if nothing matches.
+- `_from_inner(container_ext, names, reader)`: in every reason below, `joined` means `', '.join('.' + e for e in sorted(main))` (each extension with its dot).
   1. `exts = [extension(n) for n in names]`; drop empty strings. No exts → `Decision(None, "unknown", "El archivo comprimido no contiene ninguna ROM reconocible.", ())`.
   2. `main = set(exts)`. If `"cue" in main`: `main = {"cue"}`. If `"m3u" in main`: `main = {"m3u"}`.
-  3. `candidates = sorted(set.intersection(*(set(self.table.owners(e)) for e in main)))`; empty → `Decision(None, "unknown", f"El contenido ({', '.join(sorted(main))}) no corresponde a ningún sistema.", ())`.
-  4. One candidate → `Decision(c, "certain", f"Dentro hay {', '.join(sorted(main))} y solo {display} lo acepta.", tuple(candidates))`.
+  3. `candidates = sorted(set.intersection(*(set(self.table.owners(e)) for e in main)))`; empty → `Decision(None, "unknown", f"El contenido ({joined}) no corresponde a ningún sistema.", ())`.
+  4. One candidate → `Decision(c, "certain", f"Dentro hay {joined} y solo {display} lo acepta.", tuple(candidates))`.
   5. Otherwise: try inner names in this order — first the names with extension `bin` when `"cue"` is in `exts` (the `.bin` carries the disc header), then the names whose extension is in `main`. For each, `header = reader(name)`; if `header`: `hit = self._signature(extension(name), header)`; if `hit` and `hit.system in candidates` → `Decision(hit.system, hit.confidence, f"Dentro hay un .{extension(name)} con cabecera de {display}.", tuple(candidates))`.
   6. Still undecided and `len(main) == 1`: apply the same default as `classify_name` would for that extension when its default is in `candidates` → `probable` with reason `f"Dentro hay .{ext} y por defecto {display}."`.
-  7. Otherwise `Decision(None, "ambiguous", f"Dentro hay {', '.join(sorted(main))} y lo aceptan {len(candidates)} sistemas.", tuple(candidates))`.
+  7. Otherwise `Decision(None, "ambiguous", f"Dentro hay {joined} y lo aceptan {len(candidates)} sistemas.", tuple(candidates))`.
 
 - [ ] **Step 1: Write the failing tests** in `tests/test_classify_file.py` (fixture table; temp dir; helper `make(name, data)` writes a file and returns its path; helper `make_zip(name, entries)` where entries is a list of `(inner_name, bytes)`):
   - `test_megadrive_header_in_bin`: `Game.bin` = `b"\0" * 0x100 + b"SEGA MEGA DRIVE " + b"\0" * 64` → `("megadrive", "certain")`.
@@ -339,13 +340,13 @@ Everything is Ok
   - `class StorageError(Exception): def __init__(self, status: int, message: str, **extra)` with attributes `status`, `message`, `extra` (a dict merged into the JSON error body).
   - `def safe_name(name: str) -> str` (raises `StorageError(400, ...)`).
   - `def free_bytes(path: Path) -> int` (`os.statvfs(path).f_bavail * f_frsize`).
-  - `def find_existing(directory: Path, name: str) -> str | None`: the entry in `directory` whose name equals `name` case-insensitively, or `None`.
+  - `def find_existing(directory: Path, name: str) -> str | None`: the entry in `directory` whose name equals `name` the way exFAT compares names — `entry.upper() == name.upper()` **and** `len(entry) == len(name)` (exFAT folds with a one-to-one up-case table, so a mapping that changes length, such as `ß` → `SS`, is not a match) — or `None`. `FileNotFoundError` and `NotADirectoryError` → `None`; any other `OSError` → `StorageError(500, "No se pudo leer la carpeta.")`.
   - `class Storage:` with `__init__(self, roms_root: Path, staging: Path)`, `system_dir(system_id) -> Path`, `new_temp() -> Path` (creates `staging` if needed, returns `staging / f"{uuid4().hex}.part"`), `place(temp, system_id, name, overwrite=False) -> Path`, `move(name, src_system, dst_system) -> Path`, `cleanup_staging() -> int`.
 
 **Rules:**
 - `safe_name`: `unicodedata.normalize("NFC", name)`; raise 400 `"El nombre está vacío."` for `""`; 400 `"El nombre es demasiado largo."` when `len(name.encode("utf-8")) > 200`; 400 `"El nombre tiene caracteres no válidos."` when it contains `/`, `\`, `\0`, a character with `ord(c) < 32`, any of `"*:<>?|`, starts with `.`, or ends with `.` or a space; 400 `"El nombre no es UTF-8 válido."` when `name.encode("utf-8")` raises `UnicodeEncodeError`.
-- `place`: `name = safe_name(name)`; `target_dir = system_dir(system_id)`; `target_dir.mkdir(parents=True, exist_ok=True)`; `existing = find_existing(target_dir, name)`; if `existing` and not `overwrite` → `StorageError(409, "Ya existe un archivo con ese nombre.", exists=True)`; if `existing` and `os.path.isdir(target_dir / existing)` → `StorageError(409, "Ya existe una carpeta con ese nombre.", exists=True)`; if `existing` → `os.remove(target_dir / existing)`; `os.replace(temp, target_dir / name)`; on `OSError` with `errno.EXDEV` fall back to `shutil.move`; on any other `OSError` → `StorageError(500, "No se pudo guardar el archivo.")`. Return the final path.
-- `move`: `src = system_dir(src_system) / safe_name(name)`; if `not os.path.isfile(src)` or `os.path.islink(src)` → `StorageError(404, "El archivo ya no está en ese sistema.")`; `dst_dir = system_dir(dst_system)`; mkdir; `existing = find_existing(dst_dir, name)` → if existing → `StorageError(409, "Ya existe un archivo con ese nombre en el sistema destino.", exists=True)`; `os.replace(src, dst_dir / name)` (EXDEV → `shutil.move`); return the final path.
+- `place`: `name = safe_name(name)`; `target_dir = system_dir(system_id)`; `target_dir.mkdir(parents=True, exist_ok=True)`; `existing = find_existing(target_dir, name)`; if `existing` and not `overwrite` → `StorageError(409, "Ya existe un archivo con ese nombre.", exists=True)`; if `existing` and `os.path.isdir(target_dir / existing)` → `StorageError(409, "Ya existe una carpeta con ese nombre.", exists=True)`; if `existing` and `existing != name` → `os.remove(target_dir / existing)`; `os.replace(temp, target_dir / name)` (atomic when the names are identical); on `OSError` with `errno.EXDEV` → `StorageError(500, "No se pudo guardar el archivo: la carpeta temporal está en otro disco.")`; on any other `OSError` → `StorageError(500, "No se pudo guardar el archivo.")`. There is no copy fallback: a copy to the final name would not be atomic. Return the final path.
+- `move`: `src = system_dir(src_system) / safe_name(name)`; if `not os.path.isfile(src)` or `os.path.islink(src)` → `StorageError(404, "El archivo ya no está en ese sistema.")`; `dst_dir = system_dir(dst_system)`; mkdir; `existing = find_existing(dst_dir, name)` → if existing → `StorageError(409, "Ya existe un archivo con ese nombre en el sistema destino.", exists=True)`; `os.replace(src, dst_dir / name)`; on `OSError` → `StorageError(500, "No se pudo mover el archivo.")`; return the final path.
 - `cleanup_staging`: remove every regular file in `staging`; return how many were removed; do not fail when `staging` does not exist.
 
 - [ ] **Step 1: Write the failing tests** in `tests/test_storage.py` (temp dirs):
@@ -449,7 +450,7 @@ Everything is Ok
   - `test_api_requires_token`: `GET /api/status`, `GET /api/systems`, `POST /api/classify`, `POST /api/move` without cookie → 401 each.
   - `test_login`: wrong token → 403; right token → 200 and `Set-Cookie` contains `HttpOnly` and `SameSite=Strict`.
   - `test_token_in_url_sets_cookie`: `GET /?token=<t>` → 302 with `Location: /` and `Set-Cookie` (use a `urllib.request` opener built with a `HTTPRedirectHandler` subclass whose `redirect_request` returns `None`, so the redirect is not followed).
-  - `test_status_and_systems`: `/api/status` has `version` and integer `free_bytes`; `/api/systems` returns 49 systems, first id `adam`.
+  - `test_status_and_systems`: `/api/status` has `version` and integer `free_bytes`; `/api/systems` returns 49 systems, first id `archimedes`.
   - `test_classify_endpoint`: `{"names": ["Game.nes", "Game.bin"]}` → results[0].system `nes`, results[1].confidence `ambiguous`, each has `name`.
   - `test_upload_auto_places_and_notifies_es`: `PUT /api/upload?name=Game.nes&system=auto` with `b"data"` → 201; `roms/nes/Game.nes` contains `b"data"`; response `system == "nes"`, `es is True`; `FakeEs.added == [("nes", ["Game.nes"])]`; staging is empty.
   - `test_upload_explicit_system`: `name=notes.txt&system=snes` → 201; file in `roms/snes`; `warnings` non-empty.
