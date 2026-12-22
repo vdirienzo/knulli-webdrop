@@ -280,14 +280,14 @@ refresh. Anything else answers `404 {"error": "No encontrado."}`.
 ### Layout
 
 ```
-knulli_webdrop/        the app: systems, classify, archives, storage, esapi, server, web
-  qr.py                the pure-Python QR code generator (byte mode)
-  qrscreen.py          the full-screen SDL2 QR screen and its command line
-service/knulliwebdrop  the KNULLI user service
-tools/                 the Tools launcher and show_url.py (thin launcher for the QR screen)
-assets/                the icon of the app
-install.sh             the installer that runs on the PC
-tests/                 the unittest suite
+knulli_webdrop/            the app: systems, classify, archives, storage, esapi, server, web
+knulli_webdrop/qr.py       the pure-Python QR code generator (byte mode)
+knulli_webdrop/qrscreen.py the full-screen SDL2 QR screen and its command line
+service/knulliwebdrop      the KNULLI user service
+tools/                     the Tools launcher and show_url.py (thin launcher for the QR screen)
+assets/                    the icon of the app
+install.sh                 the installer that runs on the PC
+tests/                     the unittest suite
 ```
 
 ### Running the tests

@@ -218,7 +218,7 @@ class RepositoryFileTests(unittest.TestCase):
         self.assertIn("/userdata/system/tools/knulli-webdrop/tools/show_url.py", text)
         self.assertIn("exec", text)
 
-    def test_show_url_imports_only_the_standard_library(self):
+    def test_show_url_imports_stdlib_and_package(self):
         tree = ast.parse(SHOW_URL.read_text(encoding="utf-8"))
         modules = set()
         for node in ast.walk(tree):

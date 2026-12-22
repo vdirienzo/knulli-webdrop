@@ -29,6 +29,7 @@ DEFAULT_ES_API = "http://127.0.0.1:1234"
 
 TITLE = "KNULLI WebDrop"
 MISSING_TOKEN = "No se encontró el token de KNULLI WebDrop."
+QR_ERROR = "No se pudo generar el código QR."
 FOOTER_LINES = (
     "ESCANEA EL CODIGO CON TU MOVIL",
     "PULSA UN BOTON PARA VOLVER",
@@ -432,7 +433,6 @@ def _open_devices(lib, controllers, joysticks, opened):
 def show(matrix, seconds: float | None = None) -> bool:
     """Show the QR code full screen until a button, key or timeout."""
     lib = None
-    initialized = False
     window = None
     source = None
     controllers: list = []
@@ -451,7 +451,6 @@ def show(matrix, seconds: float | None = None) -> bool:
         flags = SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER
         if lib.SDL_Init(flags) != 0:
             return False
-        initialized = True
         # Event state must be enabled and devices must be opened for button
         # events to reach the queue.
         lib.SDL_JoystickEventState(1)  # SDL_ENABLE
@@ -584,11 +583,18 @@ def show(matrix, seconds: float | None = None) -> bool:
                     lib.SDL_DestroyWindow(window)
                 except Exception:
                     pass
-            if initialized:
-                try:
-                    lib.SDL_Quit()
-                except Exception:
-                    pass
+            try:
+                lib.SDL_Quit()
+            except Exception:
+                pass
+
+
+def _encode_qr(url: str):
+    """Encode the URL with ECC M, falling back to L when it does not fit."""
+    try:
+        return qr.encode(url, "M")
+    except ValueError:
+        return qr.encode(url, "L")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -628,6 +634,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if not 1 <= args.port <= 65535:
+        print("El puerto debe estar entre 1 y 65535.", flush=True)
+        return 1
+
     try:
         token = read_token(Path(args.state_dir))
     except ValueError as exc:
@@ -640,11 +650,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.png is not None:
         if qr is None:
-            print("No se pudo generar el código QR.", flush=True)
+            print(QR_ERROR, flush=True)
             return 1
         try:
-            args.png.write_bytes(qr.to_png(qr.encode(url)))
-        except OSError as exc:
+            matrix = _encode_qr(url)
+        except ValueError:
+            print(QR_ERROR, flush=True)
+            return 1
+        try:
+            args.png.write_bytes(qr.to_png(matrix))
+        except (OSError, ValueError) as exc:
             print(f"No se pudo escribir el PNG: {exc}", flush=True)
             return 1
         print(text, flush=True)
@@ -652,7 +667,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.print_only and qr is not None:
         try:
-            matrix = qr.encode(url)
+            matrix = _encode_qr(url)
+        except ValueError:
+            print(QR_ERROR, flush=True)
+            return 1
+        try:
             if show(matrix, args.seconds):
                 return 0
         except Exception:

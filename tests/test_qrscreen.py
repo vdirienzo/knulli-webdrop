@@ -5,7 +5,9 @@ missing-library path is exercised.
 """
 
 import contextlib
+import ctypes
 import io
+import signal
 import struct
 import unittest
 from pathlib import Path
@@ -158,10 +160,176 @@ class RenderCanvasTests(unittest.TestCase):
         self.assertEqual(len(buffer), 320 * 240 * 3)
 
 
+class _FakeSDL:
+    """Hermetic stand-in for libSDL2: no window, no threads, no real events."""
+
+    def __init__(self, init_result=0, window_result=1, events=()):
+        self.init_result = init_result
+        self.window_result = window_result
+        self.events = list(events)
+        self.calls = []
+
+    def _log(self, name):
+        self.calls.append(name)
+
+    def called(self, name):
+        return name in self.calls
+
+    def _deliver(self, ptr):
+        if not self.events:
+            return 0
+        item = self.events.pop(0)
+        event_type, repeat = item if isinstance(item, tuple) else (item, 0)
+        event = ctypes.cast(ptr, ctypes.POINTER(qrscreen._SDL_Event)).contents
+        event.type = event_type
+        if event_type == qrscreen.SDL_KEYDOWN:
+            event.key.repeat = repeat
+        return 1
+
+    def SDL_Init(self, flags):
+        self._log("SDL_Init")
+        return self.init_result
+
+    def SDL_Quit(self):
+        self._log("SDL_Quit")
+
+    def SDL_CreateWindow(self, *args):
+        self._log("SDL_CreateWindow")
+        return self.window_result
+
+    def SDL_DestroyWindow(self, window):
+        self._log("SDL_DestroyWindow")
+
+    def SDL_GetWindowSurface(self, window):
+        self._log("SDL_GetWindowSurface")
+        return 2
+
+    def SDL_UpdateWindowSurface(self, window):
+        self._log("SDL_UpdateWindowSurface")
+        return 0
+
+    def SDL_CreateRGBSurfaceFrom(self, *args):
+        self._log("SDL_CreateRGBSurfaceFrom")
+        return 3
+
+    def SDL_FreeSurface(self, surface):
+        self._log("SDL_FreeSurface")
+
+    def SDL_UpperBlitScaled(self, *args):
+        self._log("SDL_UpperBlitScaled")
+        return 0
+
+    def SDL_WaitEventTimeout(self, ptr, timeout_ms):
+        self._log("SDL_WaitEventTimeout")
+        return self._deliver(ptr)
+
+    def SDL_PollEvent(self, ptr):
+        self._log("SDL_PollEvent")
+        return self._deliver(ptr)
+
+    def SDL_NumJoysticks(self):
+        return 0
+
+    def SDL_IsGameController(self, index):
+        return 0
+
+    def SDL_GameControllerOpen(self, index):
+        self._log("SDL_GameControllerOpen")
+        return 11
+
+    def SDL_GameControllerClose(self, handle):
+        self._log("SDL_GameControllerClose")
+
+    def SDL_JoystickOpen(self, index):
+        self._log("SDL_JoystickOpen")
+        return 12
+
+    def SDL_JoystickClose(self, handle):
+        self._log("SDL_JoystickClose")
+
+    def SDL_JoystickEventState(self, state):
+        self._log("SDL_JoystickEventState")
+        return state
+
+    def SDL_GameControllerEventState(self, state):
+        self._log("SDL_GameControllerEventState")
+        return state
+
+    def SDL_GetError(self):
+        return b""
+
+
 class ShowTests(unittest.TestCase):
+    matrix = [[True, False], [False, True]]
+
+    def show_with(self, fake, seconds=None):
+        with mock.patch.object(qrscreen, "_load_lib", return_value=fake):
+            return qrscreen.show(self.matrix, seconds)
+
+    def assert_cleaned_up(self, fake):
+        for call in ("SDL_FreeSurface", "SDL_DestroyWindow", "SDL_Quit"):
+            self.assertTrue(fake.called(call), fake.calls)
+
     def test_missing_sdl_returns_false_without_raising(self):
         with mock.patch.object(qrscreen, "_load_lib", side_effect=OSError("no SDL")):
             self.assertFalse(qrscreen.show([[True]]))
+
+    def test_keydown_closes_and_cleans_up(self):
+        fake = _FakeSDL(events=[qrscreen.SDL_KEYDOWN])
+        self.assertTrue(self.show_with(fake, seconds=5))
+        self.assert_cleaned_up(fake)
+
+    def test_joybuttondown_closes_and_cleans_up(self):
+        fake = _FakeSDL(events=[qrscreen.SDL_JOYBUTTONDOWN])
+        self.assertTrue(self.show_with(fake, seconds=5))
+        self.assert_cleaned_up(fake)
+
+    def test_controllerbuttondown_closes_and_cleans_up(self):
+        fake = _FakeSDL(events=[qrscreen.SDL_CONTROLLERBUTTONDOWN])
+        self.assertTrue(self.show_with(fake, seconds=5))
+        self.assert_cleaned_up(fake)
+
+    def test_keydown_repeat_is_ignored_until_timeout(self):
+        fake = _FakeSDL(events=[(qrscreen.SDL_KEYDOWN, 1)])
+        self.assertTrue(self.show_with(fake, seconds=0.02))
+        self.assert_cleaned_up(fake)
+
+    def test_timeout_without_events_returns_true_and_cleans_up(self):
+        fake = _FakeSDL()
+        self.assertTrue(self.show_with(fake, seconds=0.05))
+        self.assertTrue(fake.called("SDL_WaitEventTimeout"))
+        self.assert_cleaned_up(fake)
+
+    def test_failed_init_returns_false_and_quits(self):
+        fake = _FakeSDL(init_result=-1)
+        self.assertFalse(self.show_with(fake))
+        self.assertTrue(fake.called("SDL_Quit"), fake.calls)
+        self.assertFalse(fake.called("SDL_CreateWindow"))
+
+    def test_null_window_returns_false_and_quits(self):
+        fake = _FakeSDL(window_result=0)
+        self.assertFalse(self.show_with(fake))
+        self.assertTrue(fake.called("SDL_CreateWindow"))
+        self.assertTrue(fake.called("SDL_Quit"), fake.calls)
+        self.assertFalse(fake.called("SDL_DestroyWindow"))
+
+    def test_sigterm_handler_stops_the_loop_and_is_restored(self):
+        fake = _FakeSDL()
+        original = signal.getsignal(signal.SIGTERM)
+        seen = {}
+
+        def trigger(lib, controllers, joysticks, opened):
+            handler = signal.getsignal(signal.SIGTERM)
+            seen["handler"] = handler
+            handler(signal.SIGTERM, None)
+
+        with mock.patch.object(qrscreen, "_load_lib", return_value=fake), \
+                mock.patch.object(qrscreen, "_open_devices", side_effect=trigger):
+            self.assertTrue(qrscreen.show(self.matrix, seconds=5))
+        self.assertIsNot(seen["handler"], original)
+        self.assertIs(signal.getsignal(signal.SIGTERM), original)
+        self.assertFalse(fake.called("SDL_WaitEventTimeout"))
+        self.assert_cleaned_up(fake)
 
 
 class MainTests(unittest.TestCase):
@@ -211,7 +379,7 @@ class MainTests(unittest.TestCase):
         self.assertEqual(code, 0)
         lines = out.splitlines()
         self.assertEqual(lines, [TITLE, "http://192.168.1.23:8080/?token=AbC-_123"])
-        fake_qr.encode.assert_called_once_with(lines[1])
+        fake_qr.encode.assert_called_once_with(lines[1], "M")
         self.assertEqual(show.call_args[0][0], fake_qr.encode.return_value)
         self.assertIsNone(show.call_args[0][1])
         post.assert_called_once_with("http://127.0.0.1:1234", "\n".join(lines))
@@ -242,7 +410,6 @@ class MainTests(unittest.TestCase):
         post.assert_not_called()
         show.assert_not_called()
 
-    @unittest.skipUnless(qrscreen.qr is not None, "knulli_webdrop.qr is not present yet")
     def test_png_option_writes_a_png_and_prints_the_two_lines(self):
         self.write_token()
         target = self.tmp / "qr.png"
@@ -261,8 +428,85 @@ class MainTests(unittest.TestCase):
         self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertEqual(data[12:16], b"IHDR")
         width, height = struct.unpack(">II", data[16:24])
-        expected = (len(qrscreen.qr.encode(url)) + 2 * 4) * 8
+        expected = (len(qrscreen.qr.encode(url, "M")) + 2 * 4) * 8
         self.assertEqual((width, height), (expected, expected))
+
+    def test_port_outside_the_valid_range_is_rejected(self):
+        self.write_token()
+        for port in ("0", "65536", "999999"):
+            with self.subTest(port=port):
+                with mock.patch.object(qrscreen, "lan_ip") as lan, \
+                        mock.patch.object(qrscreen, "post_message") as post, \
+                        mock.patch.object(qrscreen, "show") as show, \
+                        mock.patch.object(qrscreen, "qr") as fake_qr:
+                    code, out = self.run_main([
+                        "--state-dir", str(self.state), "--port", port,
+                    ])
+                self.assertEqual(code, 1)
+                self.assertIn("puerto", out.lower())
+                self.assertNotIn("http://", out)
+                lan.assert_not_called()
+                post.assert_not_called()
+                show.assert_not_called()
+                fake_qr.encode.assert_not_called()
+
+    def test_encoding_falls_back_from_ecc_m_to_l(self):
+        self.write_token()
+        url = "http://192.168.1.23:8080/?token=AbC-_123"
+        matrix = [[True]]
+        fake_qr = mock.Mock()
+        fake_qr.encode.side_effect = [ValueError("does not fit"), matrix]
+        with mock.patch.object(qrscreen, "lan_ip", return_value="192.168.1.23"), \
+                mock.patch.object(qrscreen, "qr", fake_qr), \
+                mock.patch.object(qrscreen, "show", return_value=True) as show, \
+                mock.patch.object(qrscreen, "post_message") as post:
+            code, out = self.run_main(["--state-dir", str(self.state)])
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "")
+        self.assertEqual(
+            fake_qr.encode.call_args_list, [mock.call(url, "M"), mock.call(url, "L")]
+        )
+        show.assert_called_once_with(matrix, None)
+        post.assert_not_called()
+
+    def test_url_too_long_for_both_ecc_levels_fails(self):
+        self.write_token()
+        url = "http://192.168.1.23:8080/?token=AbC-_123"
+        fake_qr = mock.Mock()
+        fake_qr.encode.side_effect = ValueError("too long")
+        with mock.patch.object(qrscreen, "lan_ip", return_value="192.168.1.23"), \
+                mock.patch.object(qrscreen, "qr", fake_qr), \
+                mock.patch.object(qrscreen, "show") as show, \
+                mock.patch.object(qrscreen, "post_message") as post:
+            code, out = self.run_main(["--state-dir", str(self.state)])
+        self.assertEqual(code, 1)
+        self.assertIn("código qr", out.lower())
+        self.assertNotIn("http://", out)
+        self.assertEqual(
+            fake_qr.encode.call_args_list, [mock.call(url, "M"), mock.call(url, "L")]
+        )
+        show.assert_not_called()
+        post.assert_not_called()
+
+    def test_png_encoding_error_prints_the_spanish_error_and_fails(self):
+        self.write_token()
+        target = self.tmp / "qr.png"
+        fake_qr = mock.Mock()
+        fake_qr.encode.side_effect = ValueError("too long")
+        with mock.patch.object(qrscreen, "lan_ip", return_value="192.168.1.23"), \
+                mock.patch.object(qrscreen, "qr", fake_qr), \
+                mock.patch.object(qrscreen, "post_message") as post, \
+                mock.patch.object(qrscreen, "show") as show:
+            code, out = self.run_main([
+                "--state-dir", str(self.state), "--png", str(target),
+            ])
+        self.assertEqual(code, 1)
+        self.assertIn("código qr", out.lower())
+        self.assertNotIn("http://", out)
+        self.assertFalse(target.exists())
+        fake_qr.to_png.assert_not_called()
+        post.assert_not_called()
+        show.assert_not_called()
 
 
 if __name__ == "__main__":
