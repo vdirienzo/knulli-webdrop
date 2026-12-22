@@ -1,33 +1,71 @@
 """HTTP server of knulli-webdrop: static page, JSON API and streaming uploads."""
 
 import errno
-import hmac
 import json
 import os
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__
+from . import __version__, archives, i18n
+from . import config as config_module
+from .auth import AuthManager
 from .classify import Decision, extension
+from .config import (
+    CONFIG_FILENAME,
+    Config,
+    ConfigError,
+    DEFAULT_CONFIG,
+    SUPPORTED_LANGUAGES,
+)
 from .storage import StorageError, free_bytes, safe_name
+from .themes import THEME_NAMES
 
 CSP = "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 MAX_JSON_BYTES = 64 * 1024
+MAX_CLASSIFY_BYTES = 1 * 1024 * 1024
 MAX_CLASSIFY_NAMES = 500
+MAX_PREVIEW_ENTRIES = archives.MAX_ARCHIVE_ENTRIES
+MAX_ENTRY_NAME_BYTES = archives.MAX_ENTRY_NAME_BYTES
+MAX_TOTAL_NAME_BYTES = archives.MAX_TOTAL_NAME_BYTES
+MAX_CLASSIFY_TOTAL_ENTRIES = 20_000
 MAX_LOGIN_BYTES = 256
+MAX_TOTAL_ENTRIES = 1_000_000_000
+
+ARCHIVE_ERROR_CODES = ("corrupt", "encrypted", "empty", "too_many", "too_large")
+ARCHIVE_EXTENSIONS = ("zip", "7z")
+JSON_ENDPOINTS = ("/api/classify", "/api/move", "/api/refresh", "/api/config")
+MUTATION_METHODS = ("POST", "PUT", "PATCH", "DELETE")
+
+# Catalog key aliases for codes emitted by modules whose catalog spelling
+# differs; the existing catalog key is used and the original code stays stable
+# where it is part of a module contract.
+_CODE_ALIASES = {
+    "classify.md_not_megadrive": "classify.md_not_rom",
+}
 
 WEB_DIR = Path(__file__).parent / "web"
 STATIC_FILES = {
     "index.html": "text/html; charset=utf-8",
     "app.css": "text/css; charset=utf-8",
     "app.js": "application/javascript; charset=utf-8",
+    "zip.js": "application/javascript; charset=utf-8",
+    "themes.css": "text/css; charset=utf-8",
+    "i18n.js": "application/javascript; charset=utf-8",
 }
-STATIC_ROUTES = {"/": "index.html", "/app.css": "app.css", "/app.js": "app.js"}
+STATIC_ROUTES = {
+    "/": "index.html",
+    "/app.css": "app.css",
+    "/app.js": "app.js",
+    "/zip.js": "zip.js",
+    "/themes.css": "themes.css",
+    "/i18n.js": "i18n.js",
+}
 
 
 @dataclass
@@ -47,15 +85,144 @@ class Settings:
     chunk_size: int = 1 << 20
 
 
-class _ApiError(Exception):
-    """An HTTP error answer with a JSON body."""
+# Thin wrappers keep the config module as the single implementation while
+# allowing tests to patch either ``server.*`` or ``config.*`` names.
+def load_config(*args, **kwargs):
+    return config_module.load_config(*args, **kwargs)
 
-    def __init__(self, status, message, *, close=False, extra=None):
-        super().__init__(message)
+
+def save_config(*args, **kwargs):
+    return config_module.save_config(*args, **kwargs)
+
+
+def update_config(*args, **kwargs):
+    return config_module.update_config(*args, **kwargs)
+
+
+def validate_config(*args, **kwargs):
+    return config_module.validate_config(*args, **kwargs)
+
+
+class _ApiError(Exception):
+    """An HTTP error answer with a structured, localized JSON body."""
+
+    def __init__(
+        self,
+        status,
+        code,
+        params=None,
+        *,
+        close=False,
+        extra=None,
+        headers=None,
+    ):
+        super().__init__(code)
         self.status = status
-        self.message = message
+        self.code = code
+        self.params = dict(params or {})
         self.close = close
         self.extra = dict(extra or {})
+        self.headers = list(headers or [])
+
+
+def _config_dict(config: Config) -> dict:
+    return {
+        "schema": config.schema,
+        "port": config.port,
+        "pin_enabled": config.pin_enabled,
+        "language": config.language,
+        "theme": config.theme,
+    }
+
+
+def _has_catalog_key(key: str) -> bool:
+    for catalog in i18n.CATALOGS.values():
+        if key in catalog:
+            return True
+    return False
+
+
+def _render_code(locale: str, code: str | None, params=None, fallback=None) -> str:
+    if not code:
+        if fallback is not None:
+            return fallback
+        return ""
+    key = _CODE_ALIASES.get(code, code)
+    if _has_catalog_key(key):
+        return i18n.translate(locale, key, **dict(params or {}))
+    if fallback is not None:
+        return fallback
+    return i18n.translate(locale, key, **dict(params or {}))
+
+
+def _decision_payload(decision: Decision, locale: str, name: str | None = None) -> dict:
+    """Render a Decision in ``locale`` while keeping structured descriptors."""
+    params = dict(decision.reason_params or {})
+    reason_code = decision.reason_code
+    reason = _render_code(
+        locale,
+        reason_code,
+        params,
+        fallback=decision.reason,
+    )
+    warnings = []
+    warnings_meta = []
+    for index, (code, warning_params) in enumerate(decision.warnings_meta):
+        meta_params = dict(warning_params or {})
+        normalized_code = _CODE_ALIASES.get(code, code)
+        warnings_meta.append({"code": normalized_code, "params": meta_params})
+        fallback = (
+            decision.warnings[index]
+            if index < len(decision.warnings)
+            else None
+        )
+        warnings.append(_render_code(locale, code, meta_params, fallback=fallback))
+    if len(decision.warnings) > len(warnings_meta):
+        warnings.extend(decision.warnings[len(warnings_meta):])
+    ext = decision.ext or (extension(name) if name else "")
+    ext = ext.lower().lstrip(".")
+    return {
+        "system": decision.system,
+        "confidence": decision.confidence,
+        "reason": reason,
+        "candidates": list(decision.candidates),
+        "warnings": warnings,
+        "inspect": ext in ARCHIVE_EXTENSIONS,
+        "reason_code": _CODE_ALIASES.get(reason_code, reason_code),
+        "reason_params": params,
+        "warnings_meta": warnings_meta,
+        "error_code": decision.error_code,
+    }
+
+
+def _origin_matches(origin: str | None, host: str | None) -> bool:
+    """Tell whether an Origin header names the same ``http://<Host>`` origin."""
+    if not isinstance(origin, str) or not origin:
+        return False
+    if origin.strip().lower() == "null":
+        return False
+    if not isinstance(host, str) or not host.strip():
+        return False
+    try:
+        origin_parts = urlsplit(origin.strip())
+        host_parts = urlsplit("//" + host.strip())
+        if origin_parts.scheme.lower() != "http":
+            return False
+        if origin_parts.path not in ("", "/") or origin_parts.query or origin_parts.fragment:
+            return False
+        if origin_parts.username is not None or origin_parts.password is not None:
+            return False
+        if not origin_parts.hostname or not host_parts.hostname:
+            return False
+        if origin_parts.hostname.lower() != host_parts.hostname.lower():
+            return False
+        origin_port = origin_parts.port
+        host_port = host_parts.port
+    except ValueError:
+        return False
+    return (origin_port if origin_port is not None else 80) == (
+        host_port if host_port is not None else 80
+    )
 
 
 def _load_static() -> dict[str, tuple[bytes, str]]:
@@ -79,20 +246,39 @@ class WebDropServer(ThreadingHTTPServer):
     max_clients = 8
     block_on_close = False
 
-    def __init__(self, settings, table, classifier, storage, es, token):
+    def __init__(self, settings, table, classifier, storage, es, config, auth):
         self.settings = settings
         self.table = table
         self.classifier = classifier
         self.storage = storage
         self.es = es
-        self.token = token
+        self.config = config
+        self.auth = auth
+        self.closing = threading.Event()
+        self._config_lock = threading.Lock()
         self.static = _load_static()
         self._active = 0
-        self._active_lock = threading.Lock()
+        self._active_cond = threading.Condition(threading.Lock())
         super().__init__((settings.host, settings.port), WebDropHandler)
 
+    @property
+    def active_count(self) -> int:
+        with self._active_cond:
+            return self._active
+
+    def wait_idle(self, timeout: float) -> bool:
+        """Wait up to ``timeout`` seconds for active requests to finish."""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self._active_cond:
+            while self._active > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._active_cond.wait(remaining)
+            return True
+
     def process_request(self, request, client_address):
-        with self._active_lock:
+        with self._active_cond:
             if self._active >= self.max_clients:
                 overloaded = True
             else:
@@ -105,27 +291,35 @@ class WebDropServer(ThreadingHTTPServer):
         try:
             super().process_request(request, client_address)
         except BaseException:
-            with self._active_lock:
+            with self._active_cond:
                 self._active -= 1
+                self._active_cond.notify_all()
             raise
 
     def process_request_thread(self, request, client_address):
         try:
             super().process_request_thread(request, client_address)
         finally:
-            with self._active_lock:
+            with self._active_cond:
                 self._active -= 1
+                self._active_cond.notify_all()
 
     @staticmethod
     def _answer_overloaded(request):
         """Answer 503 on the raw socket without starting a thread."""
         body = json.dumps(
-            {"error": "Demasiadas conexiones. Inténtalo de nuevo."}, ensure_ascii=False
+            {
+                "error": i18n.translate("es", "server.overloaded"),
+                "code": "server.overloaded",
+                "params": {},
+            },
+            ensure_ascii=False,
         ).encode("utf-8")
         response = (
             b"HTTP/1.1 503 Service Unavailable\r\n"
             b"Content-Type: application/json; charset=utf-8\r\n"
             b"Content-Length: " + str(len(body)).encode("ascii") + b"\r\n"
+            b"Content-Language: es\r\n"
             b"Cache-Control: no-store\r\n"
             b"X-Content-Type-Options: nosniff\r\n"
             b"Referrer-Policy: no-referrer\r\n"
@@ -154,9 +348,22 @@ class WebDropServer(ThreadingHTTPServer):
             pass
 
 
-def build_server(settings: Settings, *, table, classifier, storage, es, token: str) -> WebDropServer:
+def build_server(
+    settings: Settings,
+    *,
+    table,
+    classifier,
+    storage,
+    es,
+    config=None,
+    auth=None,
+) -> WebDropServer:
     """Create a configured server; the caller starts it with serve_forever."""
-    return WebDropServer(settings, table, classifier, storage, es, token)
+    if config is None:
+        config = load_config(settings.state_dir)
+    if auth is None:
+        auth = AuthManager(enabled=config.pin_enabled)
+    return WebDropServer(settings, table, classifier, storage, es, config, auth)
 
 
 class WebDropHandler(BaseHTTPRequestHandler):
@@ -171,6 +378,11 @@ class WebDropHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format, *args):
         """Keep the console and the test output free of per-request lines."""
+
+    def handle_one_request(self):
+        self._locale = None
+        self._query = None
+        super().handle_one_request()
 
     def do_GET(self):
         self._handle("GET")
@@ -193,13 +405,47 @@ class WebDropHandler(BaseHTTPRequestHandler):
     def do_PATCH(self):
         self._handle("PATCH")
 
+    def _parse_query(self):
+        path = getattr(self, "path", "")
+        try:
+            return parse_qs(urlsplit(path).query, keep_blank_values=True)
+        except ValueError:
+            return {}
+
+    def _request_path(self):
+        path = getattr(self, "path", "")
+        try:
+            return urlsplit(path).path
+        except ValueError:
+            return path.split("?", 1)[0]
+
+    def _compute_locale(self, query):
+        config_locale = None
+        server = getattr(self, "server", None)
+        if server is not None:
+            try:
+                config_locale = server.config.language
+            except AttributeError:
+                config_locale = None
+        return i18n.resolve_request_locale(
+            getattr(self, "headers", None), query, config_locale
+        )
+
+    def _begin_request(self):
+        self._query = self._parse_query()
+        self._locale = self._compute_locale(self._query)
+
+    def _current_locale(self):
+        if getattr(self, "_locale", None) is not None:
+            return self._locale
+        return self._compute_locale(self._parse_query())
+
     def _handle(self, method):
         try:
+            self._begin_request()
             self._dispatch(method)
         except _ApiError as error:
-            payload = {"error": error.message}
-            payload.update(error.extra)
-            self._json(error.status, payload, close=error.close)
+            self._send_api_error(error)
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
         except Exception as error:
@@ -211,7 +457,16 @@ class WebDropHandler(BaseHTTPRequestHandler):
                 )
             except OSError:
                 pass
-            self._json(500, {"error": "Error interno del servidor."}, close=True)
+            locale = self._current_locale()
+            self._json(
+                500,
+                {
+                    "error": i18n.translate(locale, "server.internal_error"),
+                    "code": "server.internal_error",
+                    "params": {},
+                },
+                close=True,
+            )
 
     def _send(self, status, body=b"", content_type=None, extra_headers=(), csp=False):
         try:
@@ -238,69 +493,164 @@ class WebDropHandler(BaseHTTPRequestHandler):
         """Answer malformed requests and unknown methods with the usual JSON error."""
         if code == 501:
             code = 404
-            text = "No encontrado."
+            key = "server.not_found"
         elif code < 500:
-            text = "Solicitud no válida."
+            key = "server.invalid_request"
         else:
-            text = "Error interno del servidor."
+            key = "server.internal_error"
         self.close_connection = True
-        self._json(code, {"error": text})
+        locale = self._current_locale()
+        self._json(
+            code,
+            {
+                "error": i18n.translate(locale, key),
+                "code": key,
+                "params": {},
+            },
+        )
 
     def _json(self, status, payload, *, extra_headers=(), close=False):
         if close:
             self.close_connection = True
+        locale = self._current_locale()
+        headers = list(extra_headers)
+        headers.append(("Content-Language", locale))
+        headers.append(("Vary", "Accept-Language, Cookie"))
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self._send(
             status,
             body,
             "application/json; charset=utf-8",
-            extra_headers=extra_headers,
+            extra_headers=headers,
+        )
+
+    def _send_api_error(self, error: _ApiError):
+        locale = self._current_locale()
+        payload = {
+            "error": _render_code(locale, error.code, error.params),
+            "code": _CODE_ALIASES.get(error.code, error.code),
+            "params": dict(error.params),
+        }
+        payload.update(error.extra)
+        self._json(
+            error.status,
+            payload,
+            extra_headers=error.headers,
+            close=error.close,
         )
 
     # -- auth ---------------------------------------------------------------
 
-    def _cookie_token(self):
+    def _cookies(self):
         header = self.headers.get("Cookie")
+        cookies = {}
         if not header:
-            return None
+            return cookies
         for part in header.split(";"):
             name, separator, value = part.strip().partition("=")
-            if separator and name == "kw_token":
-                return value
-        return None
+            if separator and name not in cookies:
+                cookies[name] = value.strip()
+        return cookies
 
-    def _token_matches(self, value):
-        if not isinstance(value, str):
-            return False
-        try:
-            given = value.encode("utf-8")
-            expected = self.server.token.encode("utf-8")
-        except UnicodeEncodeError:
-            return False
-        return hmac.compare_digest(given, expected)
+    def _session_cookie(self, token):
+        return f"kw_session={token}; Path=/; HttpOnly; SameSite=Strict"
 
-    def _authorised(self):
-        return self._token_matches(self._cookie_token())
+    def _clear_session_cookie(self):
+        return "kw_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
 
-    @staticmethod
-    def _is_public(method, path):
-        if method == "GET" and path in ("/", "/app.css", "/app.js", "/favicon.ico"):
-            return True
-        return method == "POST" and path == "/api/login"
-
-    def _session_cookie(self):
-        return f"kw_token={self.server.token}; Path=/; HttpOnly; SameSite=Strict"
-
-    def _clear_cookie(self):
+    def _clear_legacy_cookie(self):
         return "kw_token=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+
+    def _lang_cookie(self, locale):
+        return f"kw_lang={locale}; Path=/; Max-Age=31536000; SameSite=Lax"
+
+    def _client_ip(self):
+        address = getattr(self, "client_address", None)
+        if isinstance(address, tuple) and address:
+            return str(address[0])
+        return str(address)
+
+    def _is_public(self, method, path):
+        if not self.server.auth.enabled:
+            return True
+        if method == "GET" and path in (
+            "/",
+            "/app.css",
+            "/app.js",
+            "/zip.js",
+            "/themes.css",
+            "/i18n.js",
+            "/favicon.ico",
+            "/healthz",
+            "/api/auth",
+        ):
+            return True
+        return method == "POST" and path in ("/api/login", "/api/logout")
+
+    def _check_auth(self, method, path):
+        if self._is_public(method, path):
+            return
+        cookies = self._cookies()
+        token = cookies.get("kw_session")
+        if token is None:
+            raise _ApiError(401, "server.unauthorized", close=True)
+        if not self.server.auth.validate_session(token):
+            self.server.auth.note_bad_session(self._client_ip())
+            raise _ApiError(
+                401,
+                "server.session_expired",
+                close=True,
+                headers=[("Set-Cookie", self._clear_session_cookie())],
+            )
+
+    def _check_csrf(self, method, path):
+        if method not in MUTATION_METHODS:
+            return
+        origin = self.headers.get("Origin")
+        if origin is not None and not _origin_matches(
+            origin, self.headers.get("Host")
+        ):
+            raise _ApiError(
+                403,
+                "server.cross_origin",
+                close=self._request_has_body(),
+            )
+        site = self.headers.get("Sec-Fetch-Site")
+        if site is not None and site.strip().lower() not in (
+            "same-origin",
+            "none",
+        ):
+            raise _ApiError(
+                403,
+                "server.cross_origin",
+                close=self._request_has_body(),
+            )
+        if path in JSON_ENDPOINTS and method in ("POST", "PUT", "PATCH"):
+            content_type = self.headers.get("Content-Type", "")
+            media_type = content_type.split(";", 1)[0].strip().lower()
+            if media_type != "application/json":
+                raise _ApiError(
+                    415,
+                    "server.unsupported_media_type",
+                    close=self._request_has_body(),
+                )
 
     def handle_expect_100(self):
         try:
-            path = urlsplit(self.path).path
-        except ValueError:
-            path = self.path
-        if not self._is_public(self.command, path) and not self._authorised():
-            self._json(401, {"error": "No autorizado."}, close=True)
+            self._begin_request()
+        except Exception:
+            pass
+        path = self._request_path()
+        try:
+            self._check_auth(self.command, path)
+            self._check_csrf(self.command, path)
+        except _ApiError as error:
+            self._send_api_error(error)
+            return False
+        if path == "/api/upload" and self.server.closing.is_set():
+            self._send_api_error(
+                _ApiError(503, "server.upload_closing", close=True)
+            )
             return False
         return super().handle_expect_100()
 
@@ -323,61 +673,60 @@ class WebDropHandler(BaseHTTPRequestHandler):
 
     def _read_body(self, max_bytes):
         if self.headers.get("Transfer-Encoding") is not None:
-            raise _ApiError(400, "Solicitud no válida.", close=True)
+            raise _ApiError(400, "server.invalid_request", close=True)
         raw = self.headers.get("Content-Length")
         if raw is None:
-            raise _ApiError(400, "Solicitud no válida.", close=True)
+            raise _ApiError(400, "server.invalid_request", close=True)
         try:
             length = int(raw)
         except ValueError:
-            raise _ApiError(400, "Solicitud no válida.", close=True) from None
+            raise _ApiError(400, "server.invalid_request", close=True) from None
         if length < 0:
-            raise _ApiError(400, "Solicitud no válida.", close=True)
+            raise _ApiError(400, "server.invalid_request", close=True)
         if length > max_bytes:
-            raise _ApiError(400, "Solicitud no válida.", close=True)
+            raise _ApiError(400, "server.invalid_request", close=True)
         body = self.rfile.read(length)
         if len(body) < length:
-            raise _ApiError(400, "La solicitud se interrumpió.", close=True)
+            raise _ApiError(400, "server.request_interrupted", close=True)
         return body
 
-    def _read_json(self, max_bytes):
+    def _read_json(self, max_bytes, *, close=False):
         body = self._read_body(max_bytes)
         try:
             return json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
-            raise _ApiError(400, "Solicitud no válida.") from None
+            raise _ApiError(400, "server.invalid_request", close=close) from None
 
     # -- routing ------------------------------------------------------------
 
     def _dispatch(self, method):
-        parts = urlsplit(self.path)
-        path = parts.path
-        query = parse_qs(parts.query, keep_blank_values=True)
+        path = self._request_path()
+        query = self._query
 
-        if not self._is_public(method, path) and not self._authorised():
-            raise _ApiError(401, "No autorizado.", close=True)
+        self._check_auth(method, path)
+        self._check_csrf(method, path)
 
         if method == "GET":
             if path == "/":
-                given = query.get("token", [None])[0]
-                if self._token_matches(given):
-                    self._send(
-                        302,
-                        b"",
-                        None,
-                        extra_headers=[
-                            ("Location", "/"),
-                            ("Set-Cookie", self._session_cookie()),
-                        ],
-                    )
-                    return
-                self._serve_static("/", csp=True)
+                self._index(query)
                 return
-            if path in ("/app.css", "/app.js"):
+            if path in (
+                "/app.css",
+                "/app.js",
+                "/zip.js",
+                "/themes.css",
+                "/i18n.js",
+            ):
                 self._serve_static(path)
                 return
             if path == "/favicon.ico":
                 self._send(204, b"")
+                return
+            if path == "/healthz":
+                self._healthz()
+                return
+            if path == "/api/auth":
+                self._auth_info()
                 return
             if path == "/api/status":
                 self._status()
@@ -385,17 +734,15 @@ class WebDropHandler(BaseHTTPRequestHandler):
             if path == "/api/systems":
                 self._systems()
                 return
+            if path == "/api/config":
+                self._config_get()
+                return
         elif method == "POST":
             if path == "/api/login":
                 self._login()
                 return
             if path == "/api/logout":
-                self._close_if_body()
-                self._json(
-                    200,
-                    {"ok": True},
-                    extra_headers=[("Set-Cookie", self._clear_cookie())],
-                )
+                self._logout()
                 return
             if path == "/api/classify":
                 self._classify()
@@ -406,6 +753,9 @@ class WebDropHandler(BaseHTTPRequestHandler):
             if path == "/api/refresh":
                 self._refresh()
                 return
+            if path == "/api/config":
+                self._config_post()
+                return
         elif method == "PUT":
             if path == "/api/upload":
                 self._upload(query)
@@ -414,17 +764,186 @@ class WebDropHandler(BaseHTTPRequestHandler):
         self._not_found()
 
     def _not_found(self):
-        if self.command in ("POST", "PUT", "PATCH", "DELETE"):
+        if self.command in MUTATION_METHODS:
             self._close_if_body()
-        raise _ApiError(404, "No encontrado.")
+        raise _ApiError(404, "server.not_found")
 
     def _serve_static(self, route, *, csp=False):
+        if route == "/i18n.js":
+            body = i18n.catalog_for_js()
+            self._send(
+                200,
+                body,
+                "application/javascript; charset=utf-8",
+            )
+            return
         filename = STATIC_ROUTES.get(route)
         entry = self.server.static.get(filename) if filename else None
         if entry is None:
-            raise _ApiError(404, "No encontrado.")
+            raise _ApiError(404, "server.not_found")
         body, content_type = entry
         self._send(200, body, content_type, csp=csp)
+
+    # -- page and auth API --------------------------------------------------
+
+    def _index(self, query):
+        if self.server.auth.enabled and "pin" in query:
+            given = query["pin"][0]
+            ok, code, _retry_after = self.server.auth.attempt_pin(
+                given, self._client_ip()
+            )
+            locale = self._current_locale()
+            if ok:
+                token = self.server.auth.new_session()
+                self._send(
+                    302,
+                    b"",
+                    None,
+                    extra_headers=[
+                        ("Location", "/"),
+                        ("Set-Cookie", self._session_cookie(token)),
+                        ("Content-Language", locale),
+                        ("Vary", "Accept-Language, Cookie"),
+                    ],
+                )
+                return
+            marker = {
+                "invalid_pin": "invalid",
+                "rate_limited": "rate",
+                "pin_locked": "locked",
+            }.get(code, "invalid")
+            self._send(
+                302,
+                b"",
+                None,
+                extra_headers=[
+                    ("Location", f"/?auth={marker}"),
+                    ("Content-Language", locale),
+                    ("Vary", "Accept-Language, Cookie"),
+                ],
+            )
+            return
+
+        locale = self._current_locale()
+        headers = [
+            ("Content-Language", locale),
+            ("Vary", "Accept-Language, Cookie"),
+        ]
+        lang_value = query.get("lang", [None])[0]
+        normalized = i18n.normalize_locale(lang_value)
+        if normalized is not None:
+            headers.append(("Set-Cookie", self._lang_cookie(normalized)))
+        theme = self.server.config.theme
+        body = i18n.render_index(locale, theme=theme)
+        self._send(
+            200,
+            body,
+            "text/html; charset=utf-8",
+            extra_headers=headers,
+            csp=True,
+        )
+
+    def _healthz(self):
+        self._close_if_body()
+        self._json(
+            200,
+            {
+                "ok": True,
+                "app": "knulli-webdrop",
+                "version": __version__,
+            },
+        )
+
+    def _auth_info(self):
+        self._close_if_body()
+        cookies = self._cookies()
+        headers = []
+        if "kw_token" in cookies:
+            headers.append(("Set-Cookie", self._clear_legacy_cookie()))
+        auth = self.server.auth
+        if not auth.enabled:
+            self._json(
+                200,
+                {
+                    "pin_required": False,
+                    "authenticated": True,
+                    "session_expired": False,
+                },
+                extra_headers=headers,
+            )
+            return
+        token = cookies.get("kw_session")
+        if token is None:
+            authenticated = False
+            expired = False
+        elif auth.validate_session(token):
+            authenticated = True
+            expired = False
+        else:
+            auth.note_bad_session(self._client_ip())
+            authenticated = False
+            expired = True
+            headers.append(("Set-Cookie", self._clear_session_cookie()))
+        self._json(
+            200,
+            {
+                "pin_required": True,
+                "authenticated": authenticated,
+                "session_expired": expired,
+            },
+            extra_headers=headers,
+        )
+
+    def _login(self):
+        if not self.server.auth.enabled:
+            self._close_if_body()
+            raise _ApiError(400, "server.auth_disabled")
+        body = self._read_body(MAX_LOGIN_BYTES)
+        try:
+            text = body.decode("utf-8")
+        except UnicodeDecodeError:
+            raise _ApiError(400, "server.invalid_request") from None
+        fields = parse_qs(text, keep_blank_values=True)
+        values = fields.get("pin")
+        given = values[0] if values else ""
+        ok, code, retry_after = self.server.auth.attempt_pin(
+            given, self._client_ip()
+        )
+        if ok:
+            token = self.server.auth.new_session()
+            self._json(
+                200,
+                {"ok": True},
+                extra_headers=[("Set-Cookie", self._session_cookie(token))],
+            )
+            return
+        if code == "rate_limited":
+            retry = int(retry_after or 1)
+            raise _ApiError(
+                429,
+                "server.rate_limited",
+                {"count": retry},
+                extra={"retry_after": retry},
+                headers=[("Retry-After", str(retry))],
+            )
+        if code == "pin_locked":
+            raise _ApiError(429, "server.pin_locked")
+        raise _ApiError(403, "server.invalid_pin")
+
+    def _logout(self):
+        self._close_if_body()
+        cookies = self._cookies()
+        token = cookies.get("kw_session")
+        if token:
+            self.server.auth.revoke_session(token)
+        self._json(
+            200,
+            {"ok": True},
+            extra_headers=[
+                ("Set-Cookie", self._clear_session_cookie()),
+                ("Set-Cookie", self._clear_legacy_cookie()),
+            ],
+        )
 
     # -- API ----------------------------------------------------------------
 
@@ -438,6 +957,8 @@ class WebDropHandler(BaseHTTPRequestHandler):
                 "version": __version__,
                 "free_bytes": int(available),
                 "es_enabled": bool(settings.es_enabled),
+                "pin_enabled": bool(self.server.auth.enabled),
+                "port": int(self.server.server_address[1]),
             },
         )
 
@@ -456,49 +977,264 @@ class WebDropHandler(BaseHTTPRequestHandler):
             )
         self._json(200, {"systems": systems})
 
-    def _login(self):
-        body = self._read_body(MAX_LOGIN_BYTES)
-        try:
-            text = body.decode("utf-8")
-        except UnicodeDecodeError:
-            raise _ApiError(400, "Solicitud no válida.") from None
-        fields = parse_qs(text, keep_blank_values=True)
-        values = fields.get("token")
-        given = values[0] if values else ""
-        if not self._token_matches(given):
-            raise _ApiError(403, "Token incorrecto.")
-        self._json(
-            200,
-            {"ok": True},
-            extra_headers=[("Set-Cookie", self._session_cookie())],
-        )
+    def _config_get(self):
+        self._close_if_body()
+        with self.server._config_lock:
+            current = self.server.config
+        self._json(200, _config_dict(current))
 
-    def _classify(self):
+    def _config_post(self):
         data = self._read_json(MAX_JSON_BYTES)
         if not isinstance(data, dict):
-            raise _ApiError(400, "Solicitud no válida.")
-        names = data.get("names")
-        if (
-            not isinstance(names, list)
-            or len(names) > MAX_CLASSIFY_NAMES
-            or not all(isinstance(name, str) for name in names)
-        ):
-            raise _ApiError(400, "Solicitud no válida.")
+            raise _ApiError(400, "server.invalid_config")
+        if "port" in data:
+            raise _ApiError(400, "server.port_read_only")
+        allowed = {"pin_enabled", "language", "theme"}
+        if any(key not in allowed for key in data):
+            raise _ApiError(400, "server.invalid_config")
+        for key, value in data.items():
+            if key == "pin_enabled":
+                if not isinstance(value, bool):
+                    raise _ApiError(400, "server.invalid_config")
+            elif key == "language":
+                if not isinstance(value, str) or value not in SUPPORTED_LANGUAGES:
+                    raise _ApiError(400, "server.invalid_config")
+            elif key == "theme":
+                if not isinstance(value, str) or value not in THEME_NAMES:
+                    raise _ApiError(400, "server.invalid_config")
+
+        state_dir = self.server.settings.state_dir
+        config_path = Path(state_dir) / CONFIG_FILENAME
+        with self.server._config_lock:
+            old = self.server.config
+            try:
+                if not data:
+                    new = old
+                elif config_path.exists() or old == DEFAULT_CONFIG:
+                    new = update_config(state_dir, data)
+                else:
+                    merged = _config_dict(old)
+                    merged.update(data)
+                    new = validate_config(merged, strict=True)
+                    save_config(state_dir, new)
+            except ConfigError:
+                raise _ApiError(500, "server.config_write_failed") from None
+            self.server.config = new
+        self._json(
+            200,
+            {
+                "ok": True,
+                "config": _config_dict(new),
+                "restart_required": new.pin_enabled != old.pin_enabled,
+            },
+        )
+
+    @staticmethod
+    def _validate_name_bytes(name, *, limit=MAX_ENTRY_NAME_BYTES):
+        if not isinstance(name, str):
+            return None
+        try:
+            encoded = name.encode("utf-8")
+        except UnicodeEncodeError:
+            return None
+        if len(encoded) > limit:
+            return None
+        return len(encoded)
+
+    def _classify(self):
+        data = self._read_json(MAX_CLASSIFY_BYTES, close=True)
+        if not isinstance(data, dict):
+            raise _ApiError(400, "server.invalid_request", close=True)
+        has_names = "names" in data
+        has_files = "files" in data
+        if has_names == has_files:
+            raise _ApiError(400, "server.invalid_request", close=True)
+        locale = self._current_locale()
         results = []
-        for name in names:
-            decision = self.server.classifier.classify_name(name)
-            item = {"name": name}
-            item.update(decision.to_json())
-            results.append(item)
+        if has_names:
+            names = data["names"]
+            if not isinstance(names, list) or len(names) > MAX_CLASSIFY_NAMES:
+                raise _ApiError(400, "server.invalid_request", close=True)
+            total_name_bytes = 0
+            for name in names:
+                size = self._validate_name_bytes(name)
+                if size is None:
+                    raise _ApiError(400, "server.invalid_request", close=True)
+                total_name_bytes += size
+                if total_name_bytes > MAX_TOTAL_NAME_BYTES:
+                    raise _ApiError(400, "server.invalid_request", close=True)
+            for name in names:
+                decision = self.server.classifier.classify_name(name)
+                item = {"name": name}
+                item.update(_decision_payload(decision, locale, name))
+                results.append(item)
+        else:
+            files = data["files"]
+            if not isinstance(files, list) or len(files) > MAX_CLASSIFY_NAMES:
+                raise _ApiError(400, "server.invalid_request", close=True)
+            total_entries = 0
+            validated = []
+            for raw_item in files:
+                if not isinstance(raw_item, dict):
+                    raise _ApiError(400, "server.invalid_request", close=True)
+                name = raw_item.get("name")
+                if self._validate_name_bytes(name) is None:
+                    raise _ApiError(400, "server.invalid_request", close=True)
+                ext = extension(name)
+                has_entries = "entries" in raw_item
+                has_error = "error" in raw_item
+                if has_entries and has_error:
+                    raise _ApiError(400, "server.invalid_request", close=True)
+                if (has_entries or has_error) and ext != "zip":
+                    raise _ApiError(400, "server.invalid_request", close=True)
+                entries = None
+                if has_entries:
+                    entries = raw_item["entries"]
+                    if not isinstance(entries, list):
+                        raise _ApiError(400, "server.invalid_request", close=True)
+                    if len(entries) > MAX_PREVIEW_ENTRIES:
+                        raise _ApiError(400, "server.invalid_request", close=True)
+                    entry_bytes = 0
+                    for entry in entries:
+                        size = self._validate_name_bytes(entry)
+                        if size is None:
+                            raise _ApiError(400, "server.invalid_request", close=True)
+                        entry_bytes += size
+                        if entry_bytes > MAX_TOTAL_NAME_BYTES:
+                            raise _ApiError(
+                                400, "server.invalid_request", close=True
+                            )
+                    total_entries += len(entries)
+                    if total_entries > MAX_CLASSIFY_TOTAL_ENTRIES:
+                        raise _ApiError(400, "server.invalid_request", close=True)
+                error_code = None
+                if has_error:
+                    error_code = raw_item["error"]
+                    if (
+                        not isinstance(error_code, str)
+                        or error_code not in ARCHIVE_ERROR_CODES
+                    ):
+                        raise _ApiError(400, "server.invalid_request", close=True)
+                total = None
+                if "total_entries" in raw_item:
+                    total = raw_item["total_entries"]
+                    if (
+                        not isinstance(total, int)
+                        or isinstance(total, bool)
+                        or not 0 <= total <= MAX_TOTAL_ENTRIES
+                    ):
+                        raise _ApiError(400, "server.invalid_request", close=True)
+                    if entries is not None and total < len(entries):
+                        raise _ApiError(400, "server.invalid_request", close=True)
+                validated.append(
+                    {
+                        "name": name,
+                        "ext": ext,
+                        "entries": entries,
+                        "error": error_code,
+                        "total_entries": total,
+                    }
+                )
+
+            for item in validated:
+                name = item["name"]
+                ext = item["ext"]
+                entries = item["entries"]
+                error_code = item["error"]
+                total = item["total_entries"]
+                source = "name"
+                previewed = False
+                decision_error = None
+                if error_code is not None:
+                    decision = self.server.classifier.classify_inner_error(
+                        name, error_code
+                    )
+                    source = "archive-error"
+                    previewed = True
+                    decision_error = decision.error_code
+                elif entries is not None:
+                    previewed = True
+                    effective_total = (
+                        total if total is not None else len(entries)
+                    )
+                    if effective_total > MAX_PREVIEW_ENTRIES:
+                        decision = self.server.classifier.classify_inner_error(
+                            name, "too_many"
+                        )
+                        source = "archive-error"
+                        decision_error = decision.error_code
+                    elif not entries:
+                        decision = self.server.classifier.classify_inner_error(
+                            name, "empty"
+                        )
+                        source = "archive-error"
+                        decision_error = decision.error_code
+                    else:
+                        decision = self.server.classifier.classify_inner_names(
+                            name, entries
+                        )
+                        source = "entries"
+                        if decision.error_code is not None:
+                            source = "archive-error"
+                            decision_error = decision.error_code
+                else:
+                    decision = self.server.classifier.classify_name(name)
+                    decision_error = decision.error_code
+                result = {"name": name}
+                result.update(_decision_payload(decision, locale, name))
+                result["previewed"] = previewed
+                result["needs_upload"] = ext in ARCHIVE_EXTENSIONS
+                result["source"] = source
+                result["error_code"] = decision_error
+                results.append(result)
         self._json(200, {"results": results})
 
+    def _explicit_upload_decision(self, system, system_id, temp, name):
+        ext = extension(name)
+        meta = []
+        warnings = []
+        container_warning = self.server.classifier.explicit_container_warning(
+            system_id, ext
+        )
+        if container_warning is not None:
+            meta.append(
+                (
+                    "classify.warning.container_maybe",
+                    {"system": system.name, "ext": ext},
+                )
+            )
+            warnings.append(container_warning)
+        if ext in ARCHIVE_EXTENSIONS:
+            try:
+                archives.inner_names(temp, ext)
+            except archives.ArchiveError as exc:
+                meta.append((exc.code, {}))
+                warnings.append(str(exc))
+        return Decision(
+            system_id,
+            "certain",
+            i18n.translate("es", "classify.manual_system", system=system.name),
+            (system_id,),
+            tuple(warnings),
+            ext=ext,
+            reason_code="classify.manual_system",
+            reason_params={"system": system.name},
+            warnings_meta=tuple(meta),
+        )
+
     def _upload(self, query):
+        if self.server.closing.is_set():
+            raise _ApiError(503, "server.upload_closing", close=True)
         raw_name = query.get("name", [""])[0]
         try:
             name = safe_name(raw_name)
         except StorageError as error:
             raise _ApiError(
-                error.status, error.message, close=True, extra=error.extra
+                error.status,
+                error.code,
+                error.params,
+                close=True,
+                extra=error.extra,
             ) from error
 
         system_id = query.get("system", ["auto"])[0]
@@ -506,35 +1242,35 @@ class WebDropHandler(BaseHTTPRequestHandler):
         if system_id != "auto":
             system = self.server.table.get(system_id)
             if system is None:
-                raise _ApiError(400, "Sistema desconocido.", close=True)
+                raise _ApiError(400, "server.unknown_system", close=True)
 
         overwrite_raw = query.get("overwrite", ["0"])[0]
         if overwrite_raw not in ("0", "1"):
             raise _ApiError(
-                400, "El parámetro overwrite no es válido.", close=True
+                400, "server.invalid_overwrite", close=True
             )
         overwrite = overwrite_raw == "1"
 
         if self.headers.get("Transfer-Encoding") is not None:
-            raise _ApiError(411, "No se admite Transfer-Encoding.", close=True)
+            raise _ApiError(411, "server.transfer_encoding", close=True)
         raw_length = self.headers.get("Content-Length")
         if raw_length is None:
-            raise _ApiError(411, "La subida no indica su tamaño.", close=True)
+            raise _ApiError(411, "server.missing_length", close=True)
         try:
             length = int(raw_length)
         except ValueError:
-            raise _ApiError(400, "Longitud no válida.", close=True) from None
+            raise _ApiError(400, "server.invalid_length", close=True) from None
         if length < 0:
-            raise _ApiError(400, "Longitud no válida.", close=True)
+            raise _ApiError(400, "server.invalid_length", close=True)
 
         settings = self.server.settings
         if length > settings.max_upload_bytes:
-            raise _ApiError(413, "El archivo es demasiado grande.", close=True)
+            raise _ApiError(413, "server.too_large", close=True)
         available = free_bytes(settings.state_dir)
         if length + settings.reserve_bytes > available:
             raise _ApiError(
                 507,
-                "No hay espacio suficiente.",
+                "server.no_space",
                 close=True,
                 extra={"free_bytes": int(available)},
             )
@@ -548,27 +1284,24 @@ class WebDropHandler(BaseHTTPRequestHandler):
             if system_id == "auto":
                 decision = self.server.classifier.classify_file(temp, name)
                 if decision.system is None:
-                    raise _ApiError(
-                        422,
-                        decision.reason,
-                        extra={
-                            "unknown": True,
-                            "candidates": list(decision.candidates),
-                        },
-                    )
+                    locale = self._current_locale()
+                    rendered = _decision_payload(decision, locale, name)
+                    extra = {
+                        "unknown": True,
+                        "candidates": rendered["candidates"],
+                        "reason": rendered["reason"],
+                        "reason_code": rendered["reason_code"],
+                        "reason_params": rendered["reason_params"],
+                        "warnings": rendered["warnings"],
+                        "warnings_meta": rendered["warnings_meta"],
+                        "error_code": decision.error_code,
+                    }
+                    code = rendered["reason_code"] or "server.unknown_error"
+                    params = rendered["reason_params"] or {}
+                    raise _ApiError(422, code, params, extra=extra)
             else:
-                ext = extension(name)
-                warnings = ()
-                if not self.server.table.accepts(system_id, ext):
-                    warnings = (
-                        f"{system.name} no acepta .{ext}: es posible que no aparezca.",
-                    )
-                decision = Decision(
-                    system_id,
-                    "certain",
-                    f"Elegiste {system.name}.",
-                    (system_id,),
-                    warnings,
+                decision = self._explicit_upload_decision(
+                    system, system_id, temp, name
                 )
 
             try:
@@ -577,8 +1310,23 @@ class WebDropHandler(BaseHTTPRequestHandler):
                 )
                 placed = True
             except StorageError as error:
+                extra = dict(error.extra)
+                if error.status == 409:
+                    rendered = _decision_payload(
+                        decision, self._current_locale(), name
+                    )
+                    for key in (
+                        "reason_code",
+                        "reason_params",
+                        "warnings",
+                        "warnings_meta",
+                    ):
+                        extra.setdefault(key, rendered[key])
                 raise _ApiError(
-                    error.status, error.message, extra=error.extra
+                    error.status,
+                    error.code,
+                    error.params,
+                    extra=extra,
                 ) from error
 
             try:
@@ -586,15 +1334,20 @@ class WebDropHandler(BaseHTTPRequestHandler):
             except Exception:
                 es_ok = False
 
+            locale = self._current_locale()
+            rendered = _decision_payload(decision, locale, name)
             self._json(
                 201,
                 {
                     "name": name,
                     "system": decision.system,
                     "confidence": decision.confidence,
-                    "reason": decision.reason,
-                    "candidates": list(decision.candidates),
-                    "warnings": list(decision.warnings),
+                    "reason": rendered["reason"],
+                    "reason_code": rendered["reason_code"],
+                    "reason_params": rendered["reason_params"],
+                    "candidates": rendered["candidates"],
+                    "warnings": rendered["warnings"],
+                    "warnings_meta": rendered["warnings_meta"],
                     "size": length,
                     "es": es_ok,
                 },
@@ -617,9 +1370,19 @@ class WebDropHandler(BaseHTTPRequestHandler):
                 with open(temp, "wb") as handle:
                     remaining = length
                     while remaining > 0:
+                        if self.server.closing.is_set():
+                            raise _ApiError(
+                                503, "server.upload_closing", close=True
+                            )
                         chunk = self.rfile.read(min(chunk_size, remaining))
                         if not chunk:
-                            raise _ApiError(400, "La subida se interrumpió.")
+                            raise _ApiError(
+                                400, "server.upload_interrupted"
+                            )
+                        if self.server.closing.is_set():
+                            raise _ApiError(
+                                503, "server.upload_closing", close=True
+                            )
                         handle.write(chunk)
                         remaining -= len(chunk)
                     handle.flush()
@@ -636,9 +1399,11 @@ class WebDropHandler(BaseHTTPRequestHandler):
                     except OSError:
                         pass
                     raise _ApiError(
-                        507, "No hay espacio suficiente.", extra=extra
+                        507, "server.no_space", extra=extra
                     ) from error
-                raise _ApiError(400, "La subida se interrumpió.") from error
+                raise _ApiError(
+                    400, "server.upload_interrupted"
+                ) from error
         finally:
             try:
                 self.connection.settimeout(self.timeout)
@@ -648,7 +1413,7 @@ class WebDropHandler(BaseHTTPRequestHandler):
     def _move(self):
         data = self._read_json(MAX_JSON_BYTES)
         if not isinstance(data, dict):
-            raise _ApiError(400, "Solicitud no válida.")
+            raise _ApiError(400, "server.invalid_request")
         raw_name = data.get("name")
         source = data.get("from")
         target = data.get("to")
@@ -657,25 +1422,31 @@ class WebDropHandler(BaseHTTPRequestHandler):
             or not isinstance(source, str)
             or not isinstance(target, str)
         ):
-            raise _ApiError(400, "Solicitud no válida.")
+            raise _ApiError(400, "server.invalid_request")
         if source == target:
-            raise _ApiError(400, "El archivo ya está en ese sistema.")
+            raise _ApiError(400, "server.file_already_there")
         if (
             self.server.table.get(source) is None
             or self.server.table.get(target) is None
         ):
-            raise _ApiError(400, "Sistema desconocido.")
+            raise _ApiError(400, "server.unknown_system")
         try:
             name = safe_name(raw_name)
         except StorageError as error:
             raise _ApiError(
-                error.status, error.message, extra=error.extra
+                error.status,
+                error.code,
+                error.params,
+                extra=error.extra,
             ) from error
         try:
             self.server.storage.move(name, source, target)
         except StorageError as error:
             raise _ApiError(
-                error.status, error.message, extra=error.extra
+                error.status,
+                error.code,
+                error.params,
+                extra=error.extra,
             ) from error
 
         old_path = self.server.storage.system_dir(source) / name
@@ -710,6 +1481,4 @@ class WebDropHandler(BaseHTTPRequestHandler):
         if ok:
             self._json(200, {"ok": True})
         else:
-            self._json(
-                502, {"ok": False, "error": "EmulationStation no respondió."}
-            )
+            raise _ApiError(502, "server.es_unreachable", extra={"ok": False})
