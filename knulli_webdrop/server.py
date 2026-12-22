@@ -408,9 +408,12 @@ class WebDropHandler(BaseHTTPRequestHandler):
     def _parse_query(self):
         path = getattr(self, "path", "")
         try:
-            return parse_qs(urlsplit(path).query, keep_blank_values=True)
+            parsed = parse_qs(urlsplit(path).query, keep_blank_values=True)
         except ValueError:
             return {}
+        # URLs typed by hand from the 640x480 bitmap screen are uppercased by
+        # the QR font (e.g. ?PIN=482913); query keys are case-insensitive here.
+        return {key.lower(): values for key, values in parsed.items()}
 
     def _request_path(self):
         path = getattr(self, "path", "")

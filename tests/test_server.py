@@ -747,6 +747,16 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 302)
         self.assertEqual(headers.get("Location"), "/?auth=rate")
 
+    def test_pin_query_key_accepts_uppercase_from_the_screen(self):
+        self.start_pin()
+        status, headers, _ = self.call("GET", f"/?PIN={PIN}", follow=False)
+        self.assertEqual(status, 302)
+        self.assertEqual(headers.get("Location"), "/")
+        cookie = cookie_header(headers)
+        self.assertIsNotNone(cookie)
+        status, _, _ = self.call("GET", "/api/status", cookie=cookie)
+        self.assertEqual(status, 200)
+
     def test_pin_query_locked_redirect(self):
         self.start_pin(global_limit=1, ip_limit=100)
         status, headers, _ = self.call("GET", "/?pin=000000", follow=False)

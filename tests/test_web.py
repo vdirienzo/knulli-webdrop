@@ -1586,7 +1586,7 @@ class WebChromeTests(unittest.TestCase):
                         };
                     })()"""
                 )
-                self.assertIn("Automático", card["plate"])
+                self.assertIn("NES", card["plate"])
                 self.assertIn("Se confirmará al subir", card["plate"])
                 self.assertEqual(card["status"], "Listo para subir")
                 self.assertEqual(card["chip"], "Automático")

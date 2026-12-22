@@ -1750,18 +1750,21 @@
       };
     }
     if (isArchiveExt(row.ext) && row.choice.mode === 'auto') {
+      let value = t('ui.system.auto');
       let sub = t('ui.system.auto_sub');
       if (row.decision.source === 'entries') {
-        if (row.decision.system) sub = t('ui.row.preview_confirm');
-        else if (row.decision.confidence === 'ambiguous' && row.decision.candidates.length > 0) {
+        if (row.decision.system) {
+          value = displayName(row.decision.system);
+          sub = t('ui.row.preview_confirm');
+        } else if (row.decision.confidence === 'ambiguous' && row.decision.candidates.length > 0) {
           sub = t('ui.row.preview_pending_header');
         }
       }
       return {
         label,
-        value: t('ui.system.auto'),
+        value,
         sub,
-        aria: t('ui.system.choose_for', { file: row.name, system: t('ui.system.auto') }),
+        aria: t('ui.system.choose_for', { file: row.name, system: value }),
       };
     }
     if (row.choice.mode === 'explicit' && row.choice.system) {
