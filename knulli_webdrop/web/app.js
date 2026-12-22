@@ -6,6 +6,11 @@
   const LINKED_EXTENSIONS = new Set(['cue', 'bin', 'img', 'ccd', 'sub', 'gdi', 'raw', 'm3u', 'iso']);
   const ES_DOWN = 'EmulationStation no respondió: el juego aparecerá tras un rescaneo.';
   const NETWORK_ERROR = 'No se pudo conectar con la consola.';
+  // The server caps /api/classify at 500 names and 64 KiB of JSON; stay well inside both.
+  const CLASSIFY_MAX_NAMES = 100;
+  const CLASSIFY_MAX_BYTES = 48 * 1024;
+  const encoder = new TextEncoder();
+  const EMPTY_CLASSIFY_BYTES = encoder.encode(JSON.stringify({ names: [] })).length;
   const UNITS = ['B', 'KB', 'MB', 'GB', 'TB'];
   const STATE_TEXT = {
     clasificando: 'Clasificando…',
@@ -205,20 +210,55 @@
     }
   }
 
+  // Splits rows into /api/classify chunks: at most 100 names and 48 KiB of JSON body each.
+  function classifyChunks(rows) {
+    const chunks = [];
+    let current = [];
+    let bytes = EMPTY_CLASSIFY_BYTES;
+    for (const row of rows) {
+      const item = encoder.encode(JSON.stringify(row.name)).length;
+      const tooMany = current.length >= CLASSIFY_MAX_NAMES;
+      const tooBig = bytes + 1 + item > CLASSIFY_MAX_BYTES;
+      if (current.length > 0 && (tooMany || tooBig)) {
+        chunks.push(current);
+        current = [];
+        bytes = EMPTY_CLASSIFY_BYTES;
+      }
+      bytes += item + (current.length > 0 ? 1 : 0);
+      current.push(row);
+    }
+    if (current.length > 0) chunks.push(current);
+    return chunks;
+  }
+
   async function classify(rows) {
     for (const row of rows) {
       row.state = 'clasificando';
       renderRow(row);
     }
-    try {
-      const data = await api('/api/classify', jsonPost({ names: rows.map((row) => row.name) }));
-      const results = (data && data.results) || [];
-      rows.forEach((row, index) => applyResult(row, results[index]));
-    } catch (error) {
-      rows.forEach((row) => fail(row, error.message, () => classify([row])));
-    }
-    rows.forEach(renderRow);
     updateUploadButton();
+    try {
+      let failed = null;
+      for (const chunk of classifyChunks(rows)) {
+        if (failed) {
+          // A 401 ended the session: the remaining chunks cannot be sent.
+          for (const row of chunk) fail(row, failed.message, () => classify([row]));
+        } else {
+          try {
+            const data = await api('/api/classify', jsonPost({ names: chunk.map((row) => row.name) }));
+            const results = (data && data.results) || [];
+            chunk.forEach((row, index) => applyResult(row, results[index]));
+          } catch (error) {
+            for (const row of chunk) fail(row, error.message, () => classify([row]));
+            if (error.status === 401) failed = error;
+          }
+        }
+        chunk.forEach(renderRow);
+      }
+    } finally {
+      rows.forEach(renderRow);
+      updateUploadButton();
+    }
   }
 
   async function moveRow(row, system) {
