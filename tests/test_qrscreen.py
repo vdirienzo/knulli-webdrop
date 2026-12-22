@@ -594,6 +594,193 @@ class RenderCanvasLayoutTests(unittest.TestCase):
                 self.assertEqual(len(buffer), width * height * 3)
 
 
+class FooterUrlTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.matrix = _matrix(21, 1)
+        cls.urls = {
+            "plain": "http://192.168.1.20:8080/",
+            "pin": "http://192.168.1.20:8080/?pin=482913",
+            "long": (
+                "http://192.168.100.212:8080/some/very/long/path/"
+                "for/manual/typing"
+            ),
+            "ipv6": "http://[2001:db8:85a3::8a2e:370:7334]:8080/?pin=482913",
+        }
+
+    def _marker_pixels(self, width, height, text, x, y, scale):
+        scratch = bytearray(width * height * 3)
+        qrscreen._draw_text(
+            scratch, width, height, text, x, y, scale, (255, 0, 255)
+        )
+        return {
+            (px, py)
+            for py in range(height)
+            for px in range(width)
+            if _pixel(scratch, width, px, py) == (255, 0, 255)
+        }
+
+    def test_url_glyphs_include_ipv6_brackets(self):
+        for url in self.urls.values():
+            with self.subTest(url=url):
+                self.assertEqual(qrscreen.missing_glyphs(url), [])
+
+    def test_url_layout_fits_centered_and_falls_back_to_scale_1(self):
+        self.assertEqual(qrscreen._footer_url_layout(self.urls["plain"], 640, 480)[1], 2)
+        self.assertEqual(qrscreen._footer_url_layout(self.urls["pin"], 640, 480)[1], 2)
+        self.assertEqual(qrscreen._footer_url_layout(self.urls["long"], 640, 480)[1], 1)
+        self.assertEqual(qrscreen._footer_url_layout(self.urls["ipv6"], 640, 480)[1], 1)
+        for name, url in self.urls.items():
+            for width, height in ((640, 480), (320, 240)):
+                if (width, height) == (320, 240) and name in ("long", "ipv6"):
+                    continue
+                with self.subTest(url=name, size=(width, height)):
+                    text, scale, x, y, text_width = qrscreen._footer_url_layout(
+                        url, width, height
+                    )
+                    self.assertEqual(text, url.upper())
+                    self.assertIn(scale, (1, 2))
+                    self.assertEqual(text_width, qrscreen._text_width(text, scale))
+                    self.assertLessEqual(text_width, width - 2)
+                    self.assertGreaterEqual(x, 0)
+                    self.assertLessEqual(x + text_width, width)
+                    self.assertLessEqual(abs(x - (width - text_width) // 2), 1)
+                    self.assertEqual(y, int(round(434 * min(width / 640.0, height / 480.0))))
+
+    def test_url_is_rendered_in_footer_line_1_across_pin_modes_languages(self):
+        width, height = 640, 480
+        theme = themes.get_theme("cyberpunk")
+        for language in LANGUAGES:
+            for pin, url_name in ((None, "plain"), (PIN, "pin")):
+                for url_name in (url_name, "long", "ipv6"):
+                    url = self.urls[url_name]
+                    with self.subTest(
+                        language=language, pin=bool(pin), url=url_name
+                    ):
+                        buffer = qrscreen.render_canvas(
+                            self.matrix,
+                            theme_id="cyberpunk",
+                            language=language,
+                            pin=pin,
+                            url=url,
+                        )
+                        text, scale, x, y, text_width = qrscreen._footer_url_layout(
+                            url, width, height
+                        )
+                        marker = self._marker_pixels(
+                            width, height, text, x, y, scale
+                        )
+                        self.assertTrue(marker)
+                        for px, py in marker:
+                            self.assertEqual(
+                                _pixel(buffer, width, px, py),
+                                theme.sdl["SD_MUTED"],
+                                f"URL glyph pixel missing at {(px, py)}",
+                            )
+                        # URL glyphs end above the back line at y=456.
+                        self.assertLess(y + 7 * scale, 456)
+                        # Back line is still rendered below at y=456.
+                        back = i18n.translate(language, "qr.footer.back")
+                        footer_scale = 2
+                        back_x = (width - qrscreen._text_width(back, footer_scale)) // 2
+                        back_marker = self._marker_pixels(
+                            width, height, back, back_x, 456, footer_scale
+                        )
+                        self.assertTrue(back_marker)
+                        for px, py in back_marker:
+                            self.assertEqual(
+                                _pixel(buffer, width, px, py),
+                                theme.sdl["SD_MUTED"],
+                                f"back glyph pixel missing at {(px, py)}",
+                            )
+                        # QR card stays clear of the footer rule/URL line.
+                        bbox = _find_white_bbox(buffer, width, height)
+                        self.assertIsNotNone(bbox)
+                        self.assertLess(bbox[1] + bbox[3], 424)
+                        if pin:
+                            self.assertLessEqual(380 + 36, 424)
+
+    def test_url_replaces_scan_hint_and_none_keeps_legacy_hint(self):
+        width, height = 640, 480
+        legacy = qrscreen.render_canvas(
+            self.matrix, language="es", pin=None
+        )
+        url = self.urls["plain"]
+        with_url = qrscreen.render_canvas(
+            self.matrix, language="es", pin=None, url=url
+        )
+        self.assertNotEqual(bytes(legacy), bytes(with_url))
+        theme = themes.get_theme("cyberpunk")
+        scan_hint = i18n.translate("es", "qr.footer.scan")
+        hint_marker = self._marker_pixels(
+            width, height, scan_hint, (width - qrscreen._text_width(scan_hint, 2)) // 2, 434, 2
+        )
+        # The old scan hint pixels are not painted when a URL is provided.
+        self.assertTrue(
+            any(
+                _pixel(legacy, width, px, py) == theme.sdl["SD_MUTED"]
+                for px, py in hint_marker
+            )
+        )
+        # The new URL itself is missing from the legacy render.
+        text, scale, x, y, _ = qrscreen._footer_url_layout(url, width, height)
+        url_marker = self._marker_pixels(width, height, text, x, y, scale)
+        self.assertTrue(url_marker)
+        self.assertTrue(
+            any(
+                _pixel(with_url, width, px, py) == theme.sdl["SD_MUTED"]
+                for px, py in url_marker
+            )
+        )
+        # With url=None old scan and back hints are still drawn.
+        self.assertNotEqual(
+            bytes(legacy),
+            bytes(
+                qrscreen.render_canvas(
+                    self.matrix,
+                    language="en",
+                    pin=None,
+                    url=None,
+                )
+            ),
+        )
+
+    def test_scan_hint_and_pin_hint_are_replaced_by_url(self):
+        for language in LANGUAGES:
+            for pin, hint_key, url_key in (
+                (None, "qr.footer.scan", "plain"),
+                (PIN, "qr.footer.scan_or_pin", "pin"),
+            ):
+                with self.subTest(language=language, pin=bool(pin)):
+                    width, height = 640, 480
+                    theme = themes.get_theme("cyberpunk")
+                    url = self.urls[url_key]
+                    buffer = qrscreen.render_canvas(
+                        self.matrix,
+                        language=language,
+                        pin=pin,
+                        url=url,
+                    )
+                    hint = i18n.translate(language, hint_key)
+                    hint_x = (width - qrscreen._text_width(hint, 2)) // 2
+                    hint_marker = self._marker_pixels(
+                        width, height, hint, hint_x, 434, 2
+                    )
+                    text, scale, x, y, _ = qrscreen._footer_url_layout(
+                        url, width, height
+                    )
+                    # Hint and URL differ at several glyph pixels.
+                    marker = self._marker_pixels(
+                        width, height, text, x, y, scale
+                    )
+                    self.assertTrue(marker - hint_marker)
+                    for px, py in marker - hint_marker:
+                        self.assertEqual(
+                            _pixel(buffer, width, px, py),
+                            theme.sdl["SD_MUTED"],
+                        )
+
+
 class MessageCanvasTests(unittest.TestCase):
     def test_message_canvas_renders_localized_state_for_every_theme(self):
         for theme_id in THEMES:

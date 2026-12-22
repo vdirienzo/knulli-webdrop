@@ -23,9 +23,18 @@ REQUIRED_QR_KEYS = {
     "qr.state.no_network",
     "qr.state.no_network_body",
     "qr.state.port_busy",
+    "qr.state.port_busy_body",
+    "qr.state.bind_error",
+    "qr.state.bind_error_body",
     "qr.state.config_error",
+    "qr.state.config_error_body",
+    "qr.state.table_error",
+    "qr.state.table_error_body",
     "qr.state.server_error",
+    "qr.state.server_error_body",
+    "qr.state.screen_error_body",
     "qr.state.already_open",
+    "qr.state.already_open_body",
     "qr.state.press_back",
 }
 

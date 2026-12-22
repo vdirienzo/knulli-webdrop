@@ -81,6 +81,8 @@ _FONT = {
     "/": ("00001", "00010", "00010", "00100", "01000", "01000", "10000"),
     "(": ("00010", "00100", "01000", "01000", "01000", "00100", "00010"),
     ")": ("01000", "00100", "00010", "00010", "00010", "00100", "01000"),
+    "[": ("11110", "10000", "10000", "10000", "10000", "10000", "11110"),
+    "]": ("01111", "00001", "00001", "00001", "00001", "00001", "01111"),
     "'": ("00100", "00100", "01000", "00000", "00000", "00000", "00000"),
 }
 
@@ -526,6 +528,28 @@ def _draw_footer_lines(buffer, width, height, scale, sdl, lines, first_y):
         )
 
 
+def _footer_url_layout(url, width, height):
+    """Return ``(text, scale, x, y, text_width)`` for the footer URL line.
+
+    Scale 2 is preferred; long URLs fall back to scale 1 so the complete URL
+    stays centered with side margins.  Text is uppercased by the bitmap font.
+    """
+    width = max(1, int(width))
+    height = max(1, int(height))
+    scale = min(width / 640.0, height / 480.0)
+    text = str(url).upper()
+    footer_scale = max(1, int(round(2 * scale)))
+    margin = max(1, _scaled(10, scale))
+    if footer_scale > 1 and _text_width(text, footer_scale) > width - 2 * margin:
+        footer_scale = 1
+    if footer_scale == 1 and _text_width(text, 1) > width - 2 * margin:
+        margin = 1 if _text_width(text, 1) <= width - 2 else 0
+    text_width = _text_width(text, footer_scale)
+    x = max(0, (width - text_width) // 2)
+    y = _scaled(434, scale)
+    return text, footer_scale, x, y, text_width
+
+
 def _wrap_text(text: str, max_width: int, scale: int) -> list[str]:
     lines: list[str] = []
     paragraphs = str(text).splitlines()
@@ -563,10 +587,16 @@ def render_canvas(
     theme_id: str = "cyberpunk",
     language: str = "es",
     pin: str | None = None,
+    url: str | None = None,
     width: int = 640,
     height: int = 480,
 ) -> bytearray:
-    """Draw the themed QR screen into a 24-bit RGB buffer."""
+    """Draw the themed QR screen into a 24-bit RGB buffer.
+
+    When ``url`` is provided it is rendered uppercased in footer line 1 at
+    y=434, replacing the localized scan hint; footer line 2 still shows the
+    localized back instruction at y=456.
+    """
     width = max(1, int(width))
     height = max(1, int(height))
     scale = min(width / 640.0, height / 480.0)
@@ -578,13 +608,39 @@ def render_canvas(
     _draw_background(buffer, width, height, scale, sdl)
     _draw_header(buffer, width, height, scale, theme, locale)
 
-    line1_key = "qr.footer.scan_or_pin" if pin else "qr.footer.scan"
-    footer_lines = (
-        i18n.translate(locale, line1_key),
-        i18n.translate(locale, "qr.footer.back"),
-    )
     _draw_rule(buffer, width, height, scale, sdl, 424, sdl["SD_ACCENT2"], 64)
-    _draw_footer_lines(buffer, width, height, scale, sdl, footer_lines, 434)
+    if url is not None:
+        text, url_scale, x, y, _ = _footer_url_layout(url, width, height)
+        _draw_text(
+            buffer,
+            width,
+            height,
+            text,
+            x,
+            y,
+            url_scale,
+            sdl["SD_MUTED"],
+        )
+        back_line = i18n.translate(locale, "qr.footer.back")
+        footer_scale = max(1, int(round(2 * scale)))
+        back_x = max(0, (width - _text_width(back_line, footer_scale)) // 2)
+        _draw_text(
+            buffer,
+            width,
+            height,
+            back_line,
+            back_x,
+            _scaled(456, scale),
+            footer_scale,
+            sdl["SD_MUTED"],
+        )
+    else:
+        line1_key = "qr.footer.scan_or_pin" if pin else "qr.footer.scan"
+        footer_lines = (
+            i18n.translate(locale, line1_key),
+            i18n.translate(locale, "qr.footer.back"),
+        )
+        _draw_footer_lines(buffer, width, height, scale, sdl, footer_lines, 434)
 
     if pin:
         _draw_pin_plate(buffer, width, height, scale, sdl, pin)

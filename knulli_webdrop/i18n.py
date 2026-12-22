@@ -39,9 +39,33 @@ _ES = {
         "Conecta la consola a una red Wi-Fi para mostrar la dirección."
     ),
     "qr.state.port_busy": "El puerto ya está en uso.",
+    "qr.state.port_busy_body": (
+        "El puerto {port} no está disponible. Ciérralo o cambia el puerto "
+        "en config.json."
+    ),
+    "qr.state.bind_error": "No se pudo iniciar el servidor.",
+    "qr.state.bind_error_body": (
+        "No se pudo abrir el puerto {port} (error {errno})."
+    ),
     "qr.state.config_error": "La configuración no es válida.",
+    "qr.state.config_error_body": (
+        "Revisa el archivo config.json y vuelve a abrir la aplicación."
+    ),
+    "qr.state.table_error": "No se encontró la lista de sistemas.",
+    "qr.state.table_error_body": (
+        "Revisa es_systems.cfg en la consola."
+    ),
     "qr.state.server_error": "El servidor se detuvo inesperadamente.",
+    "qr.state.server_error_body": (
+        "Cierra la aplicación y vuelve a abrirla."
+    ),
+    "qr.state.screen_error_body": (
+        "Comprueba que SDL esté disponible y vuelve a intentarlo."
+    ),
     "qr.state.already_open": "KNULLI WebDrop ya está abierto.",
+    "qr.state.already_open_body": (
+        "Cierra la otra ventana de KNULLI WebDrop antes de volver a abrirla."
+    ),
     "qr.state.press_back": "Pulsa un botón para volver",
 
     # -- Classifier --------------------------------------------------------
@@ -713,9 +737,33 @@ _EN = {
         "Connect the console to a Wi-Fi network to show the address."
     ),
     "qr.state.port_busy": "The port is already in use.",
+    "qr.state.port_busy_body": (
+        "Port {port} is not available. Close the other app or change the "
+        "port in config.json."
+    ),
+    "qr.state.bind_error": "Could not start the server.",
+    "qr.state.bind_error_body": (
+        "Could not open port {port} (error {errno})."
+    ),
     "qr.state.config_error": "The configuration is invalid.",
+    "qr.state.config_error_body": (
+        "Check config.json and open the app again."
+    ),
+    "qr.state.table_error": "The system list was not found.",
+    "qr.state.table_error_body": (
+        "Check es_systems.cfg on the console."
+    ),
     "qr.state.server_error": "The server stopped unexpectedly.",
+    "qr.state.server_error_body": (
+        "Close the app and open it again."
+    ),
+    "qr.state.screen_error_body": (
+        "Check that SDL is available and try again."
+    ),
     "qr.state.already_open": "KNULLI WebDrop is already open.",
+    "qr.state.already_open_body": (
+        "Close the other KNULLI WebDrop window before opening it again."
+    ),
     "qr.state.press_back": "Press any button to go back",
 
     # -- Classifier --------------------------------------------------------
