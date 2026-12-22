@@ -86,3 +86,17 @@ página web y la consola los coloca en `/userdata/roms/<sistema>/`.
 
 Los nombres de funciones, las rutas de la API, las tablas de cabeceras y valores por defecto, los
 casos de prueba y el orden de las tareas están en el plan de implementación.
+
+## Añadido (2026-12-22): pantalla con código QR en la consola
+
+El enlace largo (`http://<ip>:8080/?token=...`) no se escribe en pantalla: la entrada de Tools
+abre una pantalla completa con un código QR que el móvil escanea con la cámara y abre la página
+directamente. Se cierra con cualquier botón o tecla.
+
+- El código QR se genera en Python puro (sin `qrencode` ni librerías): `knulli_webdrop/qr.py`,
+  modo byte, nivel de corrección M (L si no cabe), versiones 1–10.
+- La pantalla se dibuja con la libSDL2 que ya trae KNULLI (`ctypes`), igual que `roms-dashboard`:
+  lienzo 640x480 con tarjeta blanca, QR en negro y un pie en español.
+- Si SDL no está disponible, se vuelve al comportamiento anterior: imprime la dirección y la envía
+  al cuadro de mensaje de EmulationStation.
+- `tools/show_url.py` pasa a ser un lanzador fino que importa el paquete desde la carpeta de la app.
