@@ -217,7 +217,9 @@ class Classifier:
         if ext in ISO_EXTENSIONS:
             for offset in ISO_OFFSETS:
                 if header[offset:offset + 5] == b"CD001":
-                    sysid = header[offset + 6:offset + 38]
+                    # offset points at "CD001"; the 32-byte System Identifier
+                    # follows the version and the unused byte, at offset + 7.
+                    sysid = header[offset + 7:offset + 39]
                     if sysid.startswith(b"PLAYSTATION"):
                         return _Hit("psx", "certain")
                     if sysid.startswith(b"PSP GAME"):

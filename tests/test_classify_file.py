@@ -15,7 +15,14 @@ FIXTURE = Path(__file__).parent / "fixtures" / "es_systems.cfg"
 ROMS = Path("/userdata/roms")
 
 CUE = b'FILE "Game.bin" BINARY\n'
-PLAYSTATION_ISO = b"\0" * 0x8000 + b"\x01CD001\x01" + b"PLAYSTATION" + b"\0" * 64
+
+
+def pvd(system_id, padding=b"\0"):
+    """Start of a Primary Volume Descriptor: type, CD001, version, unused byte, id."""
+    return b"\x01CD001\x01\x00" + system_id.ljust(32, padding)
+
+
+PLAYSTATION_ISO = b"\0" * 0x8000 + pvd(b"PLAYSTATION")
 
 
 class ClassifyFileTests(unittest.TestCase):
@@ -58,17 +65,24 @@ class ClassifyFileTests(unittest.TestCase):
         self.assert_decision(path, "saturn", "certain")
 
     def test_iso9660_playstation(self):
-        path = self.make("Game.iso", PLAYSTATION_ISO)
-        self.assert_decision(path, "psx", "certain")
+        self.assert_decision(self.make("Game.iso", PLAYSTATION_ISO), "psx", "certain")
+        spaced = b"\0" * 0x8000 + pvd(b"PLAYSTATION", b" ")
+        self.assert_decision(self.make("Spaced.iso", spaced), "psx", "certain")
 
     def test_iso9660_psp(self):
-        path = self.make("Game.iso", b"\0" * 0x8000 + b"\x01CD001\x01" + b"PSP GAME" + b"\0" * 64)
+        path = self.make("Game.iso", b"\0" * 0x8000 + pvd(b"PSP GAME"))
         self.assert_decision(path, "psp", "certain")
 
+    def test_iso9660_other_system_id_stays_ambiguous(self):
+        path = self.make("Game.iso", b"\0" * 0x8000 + pvd(b"LINUX"))
+        self.assert_decision(path, None, "ambiguous")
+
+    def test_iso9660_without_unused_byte_does_not_match(self):
+        old_layout = b"\0" * 0x8000 + b"\x01CD001\x01" + b"PLAYSTATION" + b"\0" * 64
+        self.assert_decision(self.make("Game.iso", old_layout), None, "ambiguous")
+
     def test_raw_2352_iso_in_img(self):
-        path = self.make(
-            "Game.img", b"\0" * 0x9310 + b"\x01CD001\x01" + b"PLAYSTATION" + b"\0" * 64
-        )
+        path = self.make("Game.img", b"\0" * 0x9310 + pvd(b"PLAYSTATION"))
         self.assert_decision(path, "psx", "certain")
 
     def test_signature_ignored_when_system_rejects_extension(self):

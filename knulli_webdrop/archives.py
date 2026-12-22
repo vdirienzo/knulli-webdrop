@@ -105,6 +105,7 @@ def _seven_zip_names(path: Path) -> list[str]:
             [binary, "l", "-slt", "-sccUTF-8", str(path)],
             cwd="/usr/bin",
             capture_output=True,
+            stdin=subprocess.DEVNULL,
             timeout=SEVEN_ZIP_TIMEOUT,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired) as exc:

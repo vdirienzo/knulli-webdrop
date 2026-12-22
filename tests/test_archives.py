@@ -156,6 +156,17 @@ class SevenZipListingTests(unittest.TestCase):
             with self.assertRaisesRegex(ArchiveError, r"\.7z"):
                 inner_names(Path("x.7z"))
 
+    def test_7z_run_does_not_read_stdin(self):
+        done = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=SEVEN_ZIP_LISTING.encode("utf-8"), stderr=b""
+        )
+        with mock.patch("shutil.which", return_value="/usr/bin/7zr"):
+            with mock.patch(
+                "knulli_webdrop.archives.subprocess.run", return_value=done
+            ) as run:
+                self.assertEqual(inner_names(Path("x.7z")), ["Gem Smashers.gba", "readme.txt"])
+        self.assertIs(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+
     @unittest.skipUnless(shutil.which("7zr"), "7zr is not installed")
     def test_7z_integration(self):
         with tempfile.TemporaryDirectory() as tmp:
