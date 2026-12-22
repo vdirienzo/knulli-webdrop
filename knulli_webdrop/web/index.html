@@ -1,42 +1,427 @@
 <!doctype html>
-<html lang="es">
+<html lang="{{locale}}" data-theme="{{theme}}">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" id="meta-theme-color" content="#05060F">
 <title>KNULLI WebDrop</title>
+<link rel="stylesheet" href="/themes.css">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-<header>
-  <h1>KNULLI <span>WebDrop</span></h1>
-  <div class="meta">
-    <span id="free"></span>
-    <button id="refresh" type="button">Actualizar lista</button>
-    <button id="logout" type="button" hidden>Salir</button>
+<noscript><p class="noscript">{{ui.noscript}}</p></noscript>
+
+<div id="boot-view" class="boot-view">
+  <div class="brand">
+    <svg class="cart-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+      <path class="cart-outline" d="M7 4h18v17l-4 5H7z"/>
+      <path class="cart-label" d="M11 9h10v5H11z"/>
+      <path class="cart-detail" d="M11 17h10v2H11zM11 21h6v2h-6z"/>
+      <path class="cart-arrow" d="M23 18v6l3-3z"/>
+    </svg>
+    <span class="brand-word" data-i18n="ui.brand">{{ui.brand}}</span>
   </div>
-</header>
-<form id="login" hidden>
-  <h2>Acceso</h2>
-  <label for="token">Escribe el token que muestra la consola en Tools → KNULLI WebDrop.</label>
-  <input id="token" type="password" autocomplete="current-password" required>
-  <button type="submit">Entrar</button>
-  <p id="loginStatus" role="status"></p>
-</form>
-<main id="app" hidden>
-  <div id="drop" tabindex="0" role="button" aria-label="Zona para arrastrar archivos">
-    <strong>Arrastra aquí tus ROMs o pulsa para elegirlas</strong>
-    <span>Cada archivo se coloca solo en su sistema. Siempre puedes cambiarlo.</span>
-    <input id="picker" type="file" multiple hidden>
-  </div>
-  <div class="actions">
-    <button id="upload" type="button" disabled>Subir</button>
-    <button id="clear" type="button">Limpiar</button>
-  </div>
-  <table>
-    <thead><tr><th>Archivo</th><th>Tamaño</th><th>Sistema</th><th>Estado</th></tr></thead>
-    <tbody id="rows"></tbody>
-  </table>
+  <div class="boot-slot" aria-hidden="true"><span></span></div>
+  <p class="sr-only" role="status">{{ui.row.classifying}}</p>
+</div>
+
+<main id="auth-view" class="auth-view" hidden>
+  <header class="auth-header">
+    <div class="brand">
+      <svg class="cart-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+        <path class="cart-outline" d="M7 4h18v17l-4 5H7z"/>
+        <path class="cart-label" d="M11 9h10v5H11z"/>
+        <path class="cart-detail" d="M11 17h10v2H11zM11 21h6v2h-6z"/>
+        <path class="cart-arrow" d="M23 18v6l3-3z"/>
+      </svg>
+      <span class="brand-word" data-i18n="ui.brand">{{ui.brand}}</span>
+    </div>
+    <div class="prefs" role="group" data-i18n-attr="aria-label:ui.language.label">
+      <button type="button" class="seg-btn" data-lang-choice="es" lang="es" aria-pressed="false" data-i18n="ui.language.es">{{ui.language.es}}</button>
+      <button type="button" class="seg-btn" data-lang-choice="en" lang="en" aria-pressed="false" data-i18n="ui.language.en">{{ui.language.en}}</button>
+    </div>
+  </header>
+  <section class="auth-panel" aria-labelledby="auth-title">
+    <h1 id="auth-title" class="auth-title" data-i18n="ui.login.title">{{ui.login.title}}</h1>
+    <p class="auth-lead" data-i18n="ui.login.lead">{{ui.login.lead}}</p>
+    <p id="auth-expired" class="inline-warning" role="status" data-i18n="ui.login.session_expired_long" hidden>{{ui.login.session_expired_long}}</p>
+    <form id="login" class="pin-form" novalidate hidden>
+      <label for="pin" class="field-label" data-i18n="ui.login.pin_label">{{ui.login.pin_label}}</label>
+      <input id="pin" name="pin" type="text" inputmode="numeric" pattern="[0-9]{6}"
+             autocomplete="one-time-code" enterkeyhint="go" autocapitalize="off"
+             autocorrect="off" spellcheck="false" placeholder="000000"
+             aria-describedby="pin-hint pin-error" aria-invalid="false" required>
+      <p id="pin-hint" class="hint" data-i18n="ui.login.pin_hint">{{ui.login.pin_hint}}</p>
+      <p id="pin-error" class="field-error" role="alert" hidden></p>
+      <button type="submit" id="pin-submit" class="btn btn-primary btn-wide" data-i18n="ui.login.submit">{{ui.login.submit}}</button>
+      <p id="login-status" class="sr-only" role="status" aria-live="polite"></p>
+    </form>
+    <div class="auth-help">
+      <p data-i18n="ui.login.instructions">{{ui.login.instructions}}</p>
+      <p class="hint" data-i18n="ui.login.scan_alternative">{{ui.login.scan_alternative}}</p>
+    </div>
+  </section>
 </main>
+
+<div id="app" hidden>
+  <header class="app-header">
+    <div class="brand">
+      <svg class="cart-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+        <path class="cart-outline" d="M7 4h18v17l-4 5H7z"/>
+        <path class="cart-label" d="M11 9h10v5H11z"/>
+        <path class="cart-detail" d="M11 17h10v2H11zM11 21h6v2h-6z"/>
+        <path class="cart-arrow" d="M23 18v6l3-3z"/>
+      </svg>
+      <h1 id="app-title" tabindex="-1" data-i18n="ui.brand">{{ui.brand}}</h1>
+    </div>
+    <div class="header-meta">
+      <span id="free" class="free-space" aria-live="off">—</span>
+      <button type="button" id="open-settings" class="btn btn-ghost settings-btn"
+              aria-haspopup="dialog" data-i18n-attr="aria-label:ui.settings.open">
+        <svg class="gear-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M10 2h4l1 3 3 1 2-1 2 4-2 2v3l2 2-2 4-2-1-3 1-1 3h-4l-1-3-3-1-2 1-2-4 2-2v-3L2 9l2-4 2 1 3-1z"/>
+          <circle cx="12" cy="12" r="3"/>
+        </svg>
+        <span class="settings-label" data-i18n="ui.header.settings">{{ui.header.settings}}</span>
+      </button>
+    </div>
+  </header>
+
+  <section id="connection-banner" class="banner" role="status" aria-live="polite" hidden>
+    <span class="banner-icon" aria-hidden="true">!</span>
+    <div class="banner-copy">
+      <strong class="banner-title" data-i18n="ui.offline.lost_title">{{ui.offline.lost_title}}</strong>
+      <p data-i18n="ui.offline.lost_body">{{ui.offline.lost_body}}</p>
+    </div>
+    <button type="button" id="banner-retry" class="btn btn-ghost" data-i18n="ui.common.retry">{{ui.common.retry}}</button>
+  </section>
+
+  <p id="notice" class="notice" role="status" hidden></p>
+
+  <div class="layout">
+    <div class="bay-col">
+      <section class="bay" id="bay" aria-labelledby="bay-title" data-empty="true">
+        <div class="bay-art" aria-hidden="true">
+          <svg class="bay-cart" viewBox="0 0 82 82" focusable="false">
+            <path class="bay-cart-shell" d="M15 6h52v50l-11 16H15z"/>
+            <path class="bay-cart-label" d="M25 17h32v13H25z"/>
+            <path class="bay-cart-line" d="M25 40h32v5H25zM25 50h20v5H25z"/>
+            <path class="bay-cart-grip" d="M58 45v18l8-8z"/>
+          </svg>
+        </div>
+        <div class="bay-copy">
+          <h2 id="bay-title" data-i18n="ui.bay.title.touch">{{ui.bay.title.touch}}</h2>
+          <p class="bay-hint" data-i18n="ui.bay.hint">{{ui.bay.hint}}</p>
+          <button type="button" id="choose-files" class="btn btn-primary" data-i18n="ui.bay.choose">{{ui.bay.choose}}</button>
+        </div>
+        <input id="file-input" type="file" multiple hidden>
+        <span class="bay-slot" aria-hidden="true"></span>
+      </section>
+    </div>
+
+    <section id="tray" class="tray" aria-labelledby="tray-title">
+      <div class="tray-head">
+        <div class="tray-title-group">
+          <h2 id="tray-title" tabindex="-1" data-i18n="ui.tray.title">{{ui.tray.title}}</h2>
+          <span id="tray-count" class="tray-count"></span>
+        </div>
+        <button type="button" id="clear-tray" class="btn btn-ghost clear-btn" data-i18n="ui.tray.clear"
+                aria-describedby="clear-hint">{{ui.tray.clear}}</button>
+        <span id="clear-hint" class="sr-only"></span>
+      </div>
+      <div id="empty-state" class="empty-state">
+        <div class="empty-slot" aria-hidden="true"></div>
+        <h3 data-i18n="ui.tray.empty.title">{{ui.tray.empty.title}}</h3>
+        <p data-i18n="ui.tray.empty.hint">{{ui.tray.empty.hint}}</p>
+      </div>
+      <ul id="rows" class="cards" data-i18n-attr="aria-label:ui.tray.aria"></ul>
+    </section>
+  </div>
+
+  <footer id="upload-dock" class="dock" hidden>
+    <div class="dock-inner">
+      <div class="dock-info">
+        <p id="upload-summary" class="dock-summary"></p>
+        <progress id="overall-progress" max="100" value="0" hidden
+                  data-i18n-attr="aria-label:ui.dock.progress.aria"></progress>
+      </div>
+      <button type="button" id="upload" class="btn btn-primary dock-upload" data-i18n="ui.actions.upload">{{ui.actions.upload}}</button>
+    </div>
+  </footer>
+</div>
+
+<main id="offline-view" class="offline-view" hidden>
+  <header class="auth-header">
+    <div class="brand">
+      <svg class="cart-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+        <path class="cart-outline" d="M7 4h18v17l-4 5H7z"/>
+        <path class="cart-label" d="M11 9h10v5H11z"/>
+        <path class="cart-detail" d="M11 17h10v2H11zM11 21h6v2h-6z"/>
+        <path class="cart-arrow" d="M23 18v6l3-3z"/>
+      </svg>
+      <span class="brand-word" data-i18n="ui.brand">{{ui.brand}}</span>
+    </div>
+    <div class="prefs">
+      <div class="seg-group" role="group" data-i18n-attr="aria-label:ui.language.label">
+        <button type="button" class="seg-btn" data-lang-choice="es" lang="es" aria-pressed="false" data-i18n="ui.language.es">{{ui.language.es}}</button>
+        <button type="button" class="seg-btn" data-lang-choice="en" lang="en" aria-pressed="false" data-i18n="ui.language.en">{{ui.language.en}}</button>
+      </div>
+      <button type="button" id="offline-theme" class="btn btn-ghost theme-btn" aria-haspopup="dialog">
+        <span data-i18n="ui.theme.label">{{ui.theme.label}}</span>: <span id="offline-theme-name">{{ui.theme.cyberpunk}}</span>
+      </button>
+    </div>
+  </header>
+  <section class="offline-panel" aria-labelledby="offline-title">
+    <span class="offline-icon" aria-hidden="true">!</span>
+    <h1 id="offline-title" class="offline-title" data-i18n="ui.offline.title">{{ui.offline.title}}</h1>
+    <p data-i18n="ui.offline.body">{{ui.offline.body}}</p>
+    <p id="offline-wifi" class="hint" data-i18n="ui.offline.wifi" hidden>{{ui.offline.wifi}}</p>
+    <button type="button" id="offline-retry" class="btn btn-primary btn-wide" data-i18n="ui.offline.retry">{{ui.offline.retry}}</button>
+    <p id="offline-status" class="sr-only" role="status" aria-live="polite"></p>
+  </section>
+</main>
+
+<dialog id="system-picker" class="sheet picker" aria-labelledby="picker-title" aria-describedby="picker-context">
+  <header class="sheet-head">
+    <div class="sheet-head-copy">
+      <h2 id="picker-title" data-i18n="ui.picker.heading">{{ui.picker.heading}}</h2>
+      <p id="picker-context" class="sheet-context"></p>
+    </div>
+    <button type="button" id="picker-close" class="icon-btn" data-i18n-attr="aria-label:ui.picker.close">
+      <span aria-hidden="true">×</span>
+    </button>
+  </header>
+  <p id="picker-auto-note" class="picker-note" data-i18n="ui.picker.auto_note" hidden>{{ui.picker.auto_note}}</p>
+  <div class="picker-search" role="search">
+    <label for="system-search" class="field-label" data-i18n="ui.picker.search_aria">{{ui.picker.search_aria}}</label>
+    <div class="search-field">
+      <input id="system-search" type="search" role="combobox"
+             aria-expanded="true" aria-controls="system-listbox"
+             aria-autocomplete="list" aria-activedescendant=""
+             aria-describedby="search-hint" autocomplete="off"
+             autocapitalize="off" spellcheck="false"
+             placeholder="{{ui.picker.search_placeholder}}"
+             data-i18n-attr="placeholder:ui.picker.search_placeholder">
+      <button type="button" id="search-clear" class="icon-btn" data-i18n-attr="aria-label:ui.picker.clear_search">
+        <span aria-hidden="true">×</span>
+      </button>
+    </div>
+    <p id="search-hint" class="sr-only" data-i18n="ui.picker.search_hint">{{ui.picker.search_hint}}</p>
+  </div>
+  <p id="result-count" role="status" aria-live="polite" class="sr-only"></p>
+  <div class="picker-scroll">
+    <div id="system-listbox" role="listbox" aria-labelledby="picker-title" tabindex="-1"></div>
+    <div id="picker-empty" class="picker-empty" hidden>
+      <p id="picker-empty-title"></p>
+      <p class="hint" data-i18n="ui.picker.empty_hint">{{ui.picker.empty_hint}}</p>
+      <div class="picker-empty-actions">
+        <button type="button" id="search-reset" class="btn btn-ghost" data-i18n="ui.picker.clear_search">{{ui.picker.clear_search}}</button>
+        <button type="button" id="show-all" class="btn btn-ghost" data-i18n="ui.picker.empty_show_all">{{ui.picker.empty_show_all}}</button>
+      </div>
+    </div>
+  </div>
+  <footer class="sheet-foot">
+    <p id="picker-linked-note" class="picker-linked-note" hidden></p>
+  </footer>
+</dialog>
+
+<dialog id="settings-dialog" class="sheet settings" aria-labelledby="settings-title">
+  <header class="sheet-head">
+    <h2 id="settings-title" data-i18n="ui.settings.heading">{{ui.settings.heading}}</h2>
+    <button type="button" id="settings-close" class="icon-btn" data-i18n-attr="aria-label:ui.settings.close">
+      <span aria-hidden="true">×</span>
+    </button>
+  </header>
+  <div class="settings-body">
+    <p id="settings-status" class="form-status" role="status" hidden></p>
+    <p id="settings-error" class="field-error" role="alert" hidden></p>
+
+    <section class="settings-section" aria-labelledby="settings-language-heading">
+      <h3 id="settings-language-heading" data-i18n="ui.settings.language">{{ui.settings.language}}</h3>
+      <fieldset class="fieldset">
+        <legend data-i18n="ui.settings.language_browser">{{ui.settings.language_browser}}</legend>
+        <div class="seg-group">
+          <label class="seg-option">
+            <input type="radio" name="browser-lang" value="es" lang="es">
+            <span lang="es" data-i18n="ui.language.es">{{ui.language.es}}</span>
+          </label>
+          <label class="seg-option">
+            <input type="radio" name="browser-lang" value="en" lang="en">
+            <span lang="en" data-i18n="ui.language.en">{{ui.language.en}}</span>
+          </label>
+        </div>
+      </fieldset>
+      <fieldset class="fieldset">
+        <legend data-i18n="ui.settings.language_console">{{ui.settings.language_console}}</legend>
+        <div class="seg-group">
+          <label class="seg-option">
+            <input type="radio" name="console-lang" value="es">
+            <span lang="es" data-i18n="ui.language.es">{{ui.language.es}}</span>
+          </label>
+          <label class="seg-option">
+            <input type="radio" name="console-lang" value="en">
+            <span lang="en" data-i18n="ui.language.en">{{ui.language.en}}</span>
+          </label>
+        </div>
+        <p class="hint" data-i18n="ui.settings.language_console_note">{{ui.settings.language_console_note}}</p>
+      </fieldset>
+    </section>
+
+    <section class="settings-section" aria-labelledby="settings-theme-heading">
+      <h3 id="settings-theme-heading" data-i18n="ui.settings.theme">{{ui.settings.theme}}</h3>
+      <p class="hint" data-i18n="ui.settings.theme_note">{{ui.settings.theme_note}}</p>
+      <div class="theme-grid" role="radiogroup" data-i18n-attr="aria-label:ui.settings.theme">
+        <label class="theme-card" data-theme-choice="cyberpunk">
+          <input type="radio" name="settings-theme" value="cyberpunk">
+          <span class="swatch" data-theme="cyberpunk" aria-hidden="true"></span>
+          <span class="theme-name" data-i18n="ui.settings.theme_name.cyberpunk">{{ui.settings.theme_name.cyberpunk}}</span>
+          <span class="theme-check" aria-hidden="true">✓</span>
+        </label>
+        <label class="theme-card" data-theme-choice="matrix">
+          <input type="radio" name="settings-theme" value="matrix">
+          <span class="swatch" data-theme="matrix" aria-hidden="true"></span>
+          <span class="theme-name" data-i18n="ui.settings.theme_name.matrix">{{ui.settings.theme_name.matrix}}</span>
+          <span class="theme-check" aria-hidden="true">✓</span>
+        </label>
+        <label class="theme-card" data-theme-choice="amber_crt">
+          <input type="radio" name="settings-theme" value="amber_crt">
+          <span class="swatch" data-theme="amber_crt" aria-hidden="true"></span>
+          <span class="theme-name" data-i18n="ui.settings.theme_name.amber_crt">{{ui.settings.theme_name.amber_crt}}</span>
+          <span class="theme-check" aria-hidden="true">✓</span>
+        </label>
+        <label class="theme-card" data-theme-choice="synthwave">
+          <input type="radio" name="settings-theme" value="synthwave">
+          <span class="swatch" data-theme="synthwave" aria-hidden="true"></span>
+          <span class="theme-name" data-i18n="ui.settings.theme_name.synthwave">{{ui.settings.theme_name.synthwave}}</span>
+          <span class="theme-check" aria-hidden="true">✓</span>
+        </label>
+        <label class="theme-card" data-theme-choice="game_boy">
+          <input type="radio" name="settings-theme" value="game_boy">
+          <span class="swatch" data-theme="game_boy" aria-hidden="true"></span>
+          <span class="theme-name" data-i18n="ui.settings.theme_name.game_boy">{{ui.settings.theme_name.game_boy}}</span>
+          <span class="theme-check" aria-hidden="true">✓</span>
+        </label>
+        <label class="theme-card" data-theme-choice="knulli">
+          <input type="radio" name="settings-theme" value="knulli">
+          <span class="swatch" data-theme="knulli" aria-hidden="true"></span>
+          <span class="theme-name" data-i18n="ui.settings.theme_name.knulli">{{ui.settings.theme_name.knulli}}</span>
+          <span class="theme-check" aria-hidden="true">✓</span>
+        </label>
+      </div>
+    </section>
+
+    <section class="settings-section" aria-labelledby="settings-security-heading">
+      <h3 id="settings-security-heading" data-i18n="ui.settings.security">{{ui.settings.security}}</h3>
+      <label class="switch-row" for="pin-toggle">
+        <input type="checkbox" id="pin-toggle" role="switch" aria-describedby="pin-help pin-off-warning pin-busy-hint">
+        <span class="switch-label" data-i18n="ui.settings.pin_toggle_short">{{ui.settings.pin_toggle_short}}</span>
+      </label>
+      <p id="pin-help" class="hint"></p>
+      <p id="pin-off-warning" class="inline-warning" data-i18n="ui.settings.pin_off_warning">{{ui.settings.pin_off_warning}}</p>
+      <p id="pin-next-note" class="hint" data-i18n="ui.settings.pin_next_activation" hidden>{{ui.settings.pin_next_activation}}</p>
+      <p id="pin-busy-hint" class="hint" data-i18n="ui.settings.busy" hidden>{{ui.settings.busy}}</p>
+      <div id="pin-confirm" class="confirm-box" hidden>
+        <p id="pin-confirm-text"></p>
+        <div class="confirm-actions">
+          <button type="button" id="pin-confirm-yes" class="btn btn-primary"></button>
+          <button type="button" id="pin-confirm-no" class="btn btn-ghost" data-i18n="ui.settings.cancel">{{ui.settings.cancel}}</button>
+        </div>
+      </div>
+      <p id="pin-status" class="form-status" role="status" hidden></p>
+    </section>
+
+    <section class="settings-section" aria-labelledby="settings-server-heading">
+      <h3 id="settings-server-heading" data-i18n="ui.settings.server">{{ui.settings.server}}</h3>
+      <dl class="definition-list">
+        <div>
+          <dt data-i18n="ui.settings.server_status">{{ui.settings.server_status}}</dt>
+          <dd data-i18n="ui.settings.server_status_value">{{ui.settings.server_status_value}}</dd>
+        </div>
+        <div>
+          <dt data-i18n="ui.settings.port">{{ui.settings.port}}</dt>
+          <dd><span id="server-port">—</span></dd>
+        </div>
+      </dl>
+      <p class="hint" data-i18n="ui.settings.port_note">{{ui.settings.port_note}}</p>
+      <p id="server-version" class="hint"></p>
+      <div class="server-actions">
+        <button type="button" id="refresh-list" class="btn btn-ghost" data-i18n="ui.settings.refresh">{{ui.settings.refresh}}</button>
+      </div>
+      <p id="refresh-busy-hint" class="hint" data-i18n="ui.settings.refresh_busy" hidden>{{ui.settings.refresh_busy}}</p>
+      <p id="refresh-status" class="form-status" role="status" hidden></p>
+    </section>
+
+    <section class="settings-section" id="settings-session" aria-labelledby="settings-session-heading" hidden>
+      <h3 id="settings-session-heading" data-i18n="ui.settings.session">{{ui.settings.session}}</h3>
+      <button type="button" id="logout" class="btn btn-ghost" data-i18n="ui.settings.logout">{{ui.settings.logout}}</button>
+      <p id="logout-busy-hint" class="hint" data-i18n="ui.settings.logout_busy" hidden>{{ui.settings.logout_busy}}</p>
+      <p id="logout-status" class="form-status" role="status" hidden></p>
+    </section>
+  </div>
+  <footer class="sheet-foot">
+    <button type="button" id="settings-done" class="btn btn-primary btn-wide" data-i18n="ui.settings.done">{{ui.settings.done}}</button>
+  </footer>
+</dialog>
+
+<dialog id="theme-dialog" class="sheet theme-dialog" aria-labelledby="theme-title">
+  <header class="sheet-head">
+    <h2 id="theme-title" data-i18n="ui.settings.theme">{{ui.settings.theme}}</h2>
+    <button type="button" id="theme-dialog-close" class="icon-btn" data-i18n-attr="aria-label:ui.common.close">
+      <span aria-hidden="true">×</span>
+    </button>
+  </header>
+  <div class="sheet-body">
+    <p class="hint" data-i18n="ui.settings.theme_note">{{ui.settings.theme_note}}</p>
+    <div class="theme-grid" role="radiogroup" data-i18n-attr="aria-label:ui.settings.theme">
+      <label class="theme-card" data-theme-choice="cyberpunk">
+        <input type="radio" name="theme-choice" value="cyberpunk">
+        <span class="swatch" data-theme="cyberpunk" aria-hidden="true"></span>
+        <span class="theme-name" data-i18n="ui.settings.theme_name.cyberpunk">{{ui.settings.theme_name.cyberpunk}}</span>
+        <span class="theme-check" aria-hidden="true">✓</span>
+      </label>
+      <label class="theme-card" data-theme-choice="matrix">
+        <input type="radio" name="theme-choice" value="matrix">
+        <span class="swatch" data-theme="matrix" aria-hidden="true"></span>
+        <span class="theme-name" data-i18n="ui.settings.theme_name.matrix">{{ui.settings.theme_name.matrix}}</span>
+        <span class="theme-check" aria-hidden="true">✓</span>
+      </label>
+      <label class="theme-card" data-theme-choice="amber_crt">
+        <input type="radio" name="theme-choice" value="amber_crt">
+        <span class="swatch" data-theme="amber_crt" aria-hidden="true"></span>
+        <span class="theme-name" data-i18n="ui.settings.theme_name.amber_crt">{{ui.settings.theme_name.amber_crt}}</span>
+        <span class="theme-check" aria-hidden="true">✓</span>
+      </label>
+      <label class="theme-card" data-theme-choice="synthwave">
+        <input type="radio" name="theme-choice" value="synthwave">
+        <span class="swatch" data-theme="synthwave" aria-hidden="true"></span>
+        <span class="theme-name" data-i18n="ui.settings.theme_name.synthwave">{{ui.settings.theme_name.synthwave}}</span>
+        <span class="theme-check" aria-hidden="true">✓</span>
+      </label>
+      <label class="theme-card" data-theme-choice="game_boy">
+        <input type="radio" name="theme-choice" value="game_boy">
+        <span class="swatch" data-theme="game_boy" aria-hidden="true"></span>
+        <span class="theme-name" data-i18n="ui.settings.theme_name.game_boy">{{ui.settings.theme_name.game_boy}}</span>
+        <span class="theme-check" aria-hidden="true">✓</span>
+      </label>
+      <label class="theme-card" data-theme-choice="knulli">
+        <input type="radio" name="theme-choice" value="knulli">
+        <span class="swatch" data-theme="knulli" aria-hidden="true"></span>
+        <span class="theme-name" data-i18n="ui.settings.theme_name.knulli">{{ui.settings.theme_name.knulli}}</span>
+        <span class="theme-check" aria-hidden="true">✓</span>
+      </label>
+    </div>
+    <p id="theme-status" class="form-status" role="status" hidden></p>
+  </div>
+  <footer class="sheet-foot">
+    <button type="button" id="theme-dialog-done" class="btn btn-primary btn-wide" data-i18n="ui.common.done">{{ui.common.done}}</button>
+  </footer>
+</dialog>
+
+<p id="live-status" class="sr-only" role="status" aria-live="polite"></p>
+<p id="live-alert" class="sr-only" role="alert"></p>
+
+<script src="/i18n.js"></script>
+<script src="/zip.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

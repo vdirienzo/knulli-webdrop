@@ -51,6 +51,7 @@ _ES = {
     ),
     "classify.single_owner": "Solo {system} acepta .{ext}.",
     "classify.md_not_rom": "Un archivo .md no es una ROM de Mega Drive.",
+    "classify.md_not_megadrive": "Un archivo .md no es una ROM de Mega Drive.",
     "classify.default_shared": (
         ".{ext} lo aceptan varios sistemas; por defecto {system}."
     ),
@@ -237,6 +238,18 @@ _ES = {
         "one": "{count} guardado",
         "other": "{count} guardados",
     },
+    "ui.dock.conflicts": {
+        "one": "{count} conflicto",
+        "other": "{count} conflictos",
+    },
+    "ui.dock.errors": {
+        "one": "{count} error",
+        "other": "{count} errores",
+    },
+    "ui.dock.review": {
+        "one": "{count} por revisar",
+        "other": "{count} por revisar",
+    },
     "ui.dock.progress": "Subiendo {done} de {total} · {percent}",
     "ui.dock.moving_progress": "Moviendo archivo… {percent}",
     "ui.dock.offline": "Sin conexión con la consola",
@@ -358,6 +371,19 @@ _ES = {
     "ui.row.archive_error_hint": (
         "Puedes elegir un sistema manualmente o quitar el archivo."
     ),
+    "ui.row.preview_confirm": "Se confirmará al subir",
+    "ui.row.preview_pending_header": (
+        "Se decidirá al subir (según la cabecera)"
+    ),
+    "ui.row.preview_fallback": (
+        "No se pudo leer el índice del ZIP; se decidirá al subir."
+    ),
+    "ui.row.preview_changed": (
+        "Guardado en {system}; la vista previa decía {preview}."
+    ),
+    "ui.row.move_conflict": (
+        "Ya existe un archivo en {system}. Elige otro sistema."
+    ),
     "ui.system.label": "Sistema",
     "ui.system.choose": "Elegir sistema",
     "ui.system.choose_for": (
@@ -461,6 +487,9 @@ _ES = {
     "ui.login.locked": (
         "Demasiados intentos. Cierra y vuelve a abrir KNULLI WebDrop en la "
         "consola para obtener un PIN nuevo."
+    ),
+    "ui.login.rate_wait": (
+        "Demasiados intentos. Espera unos minutos antes de volver a probar."
     ),
     "ui.login.session_expired": (
         "Tu sesión ha caducado. Escribe el PIN que muestra la consola."
@@ -696,6 +725,7 @@ _EN = {
     ),
     "classify.single_owner": "Only {system} accepts .{ext}.",
     "classify.md_not_rom": "A .md file is not a Mega Drive ROM.",
+    "classify.md_not_megadrive": "A .md file is not a Mega Drive ROM.",
     "classify.default_shared": (
         ".{ext} is accepted by several systems; {system} by default."
     ),
@@ -884,6 +914,18 @@ _EN = {
         "one": "{count} saved",
         "other": "{count} saved",
     },
+    "ui.dock.conflicts": {
+        "one": "{count} conflict",
+        "other": "{count} conflicts",
+    },
+    "ui.dock.errors": {
+        "one": "{count} error",
+        "other": "{count} errors",
+    },
+    "ui.dock.review": {
+        "one": "{count} to review",
+        "other": "{count} to review",
+    },
     "ui.dock.progress": "Uploading {done} of {total} · {percent}",
     "ui.dock.moving_progress": "Moving file… {percent}",
     "ui.dock.offline": "Can't reach the console",
@@ -1003,6 +1045,19 @@ _EN = {
     "ui.row.archive_error_hint": (
         "You can choose a system manually or remove the file."
     ),
+    "ui.row.preview_confirm": "Will be confirmed on upload",
+    "ui.row.preview_pending_header": (
+        "Decided on upload (from the header)"
+    ),
+    "ui.row.preview_fallback": (
+        "Couldn't read the ZIP index; it will be decided on upload."
+    ),
+    "ui.row.preview_changed": (
+        "Saved to {system}; the preview said {preview}."
+    ),
+    "ui.row.move_conflict": (
+        "A file already exists in {system}. Choose another system."
+    ),
     "ui.system.label": "System",
     "ui.system.choose": "Choose system",
     "ui.system.choose_for": (
@@ -1106,6 +1161,9 @@ _EN = {
     "ui.login.locked": (
         "Too many attempts. Close and reopen KNULLI WebDrop on the console "
         "to get a new PIN."
+    ),
+    "ui.login.rate_wait": (
+        "Too many attempts. Wait a few minutes before trying again."
     ),
     "ui.login.session_expired": (
         "Your session has expired. Enter the PIN shown on the console."
