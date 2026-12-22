@@ -1,6 +1,7 @@
 """Tests for classification by file content and by archive contents."""
 
 import shutil
+import struct
 import tempfile
 import unittest
 import uuid
@@ -8,6 +9,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
+from knulli_webdrop import archives
 from knulli_webdrop.classify import Classifier
 from knulli_webdrop.systems import load_system_table
 
@@ -23,6 +25,29 @@ def pvd(system_id, padding=b"\0"):
 
 
 PLAYSTATION_ISO = b"\0" * 0x8000 + pvd(b"PLAYSTATION")
+
+
+def patch_zip_entry(path, name, *, flags=None, extract_version=None, filename=None):
+    data = bytearray(path.read_bytes())
+    offset = data.find(b"PK\x01\x02")
+    wanted = name.encode("utf-8")
+    while offset != -1:
+        name_len = struct.unpack_from("<H", data, offset + 28)[0]
+        if data[offset + 46:offset + 46 + name_len] == wanted:
+            break
+        offset = data.find(b"PK\x01\x02", offset + 4)
+    if offset == -1:
+        raise AssertionError(f"central entry {name!r} not found")
+    if flags is not None:
+        struct.pack_into("<H", data, offset + 8, flags)
+    if extract_version is not None:
+        struct.pack_into("<H", data, offset + 6, extract_version)
+    if filename is not None:
+        old_len = struct.unpack_from("<H", data, offset + 28)[0]
+        assert len(filename) == old_len
+        data[offset + 46:offset + 46 + old_len] = filename
+    path.write_bytes(data)
+    return path
 
 
 class ClassifyFileTests(unittest.TestCase):
@@ -54,7 +79,9 @@ class ClassifyFileTests(unittest.TestCase):
 
     def test_megadrive_header_in_bin(self):
         path = self.make("Game.bin", b"\0" * 0x100 + b"SEGA MEGA DRIVE " + b"\0" * 64)
-        self.assert_decision(path, "megadrive", "certain")
+        decision = self.assert_decision(path, "megadrive", "certain")
+        self.assertEqual(decision.reason_code, "classify.signature_header")
+        self.assertEqual(decision.reason_params, {"system": "Mega Drive"})
 
     def test_sega32x_header_in_bin(self):
         path = self.make("Game.bin", b"\0" * 0x100 + b"SEGA 32X" + b"\0" * 64)
@@ -119,6 +146,7 @@ class ClassifyFileTests(unittest.TestCase):
         path = self.make_zip("Game.zip", [("Game.nes", b"data")])
         decision = self.assert_decision(path, "nes", "certain")
         self.assertIn(".nes", decision.reason)
+        self.assertEqual(decision.reason_code, "classify.inner_single")
 
     def test_zip_inner_default(self):
         path = self.make_zip("Game.zip", [("Game.sfc", b"data")])
@@ -126,7 +154,12 @@ class ClassifyFileTests(unittest.TestCase):
 
     def test_zip_inner_header(self):
         path = self.make_zip("Game.zip", [("Game.dsk", b"MV - CPC" + b"\0" * 16)])
-        self.assert_decision(path, "amstradcpc", "certain")
+        decision = self.assert_decision(path, "amstradcpc", "certain")
+        self.assertEqual(decision.reason_code, "classify.inner_header")
+        self.assertEqual(
+            decision.reason_params,
+            {"ext": "dsk", "system": "Amstrad CPC"},
+        )
 
     def test_zip_shared_inner_extension_without_header(self):
         path = self.make_zip("Game.zip", [("Game.rom", b"\0" * 32)])
@@ -142,22 +175,111 @@ class ClassifyFileTests(unittest.TestCase):
 
     def test_zip_mixed_systems_is_unknown(self):
         path = self.make_zip("Game.zip", [("Game.nes", b"data"), ("Game.sfc", b"data")])
-        self.assert_decision(path, None, "unknown")
+        decision = self.assert_decision(path, None, "unknown")
+        self.assertEqual(decision.candidates, ())
+        self.assertEqual(decision.reason_code, "classify.inner_mismatch")
 
     def test_zip_for_system_that_rejects_zip_warns(self):
         path = self.make_zip("Game.zip", [("Game.cue", CUE), ("Game.bin", PLAYSTATION_ISO)])
         decision = self.assert_decision(path, "psx", "certain")
         self.assertTrue(any("no acepta .zip" in warning for warning in decision.warnings))
+        self.assertEqual(
+            decision.warnings_meta,
+            (
+                (
+                    "classify.warning.container_extract",
+                    {"system": "PlayStation", "ext": "zip"},
+                ),
+            ),
+        )
 
-    def test_zip_corrupt_is_unknown(self):
+    def test_container_warning_matches_preview(self):
+        path = self.make_zip("Game.zip", [("Game.pbp", b"data")])
+        decision = self.assert_decision(path, "psx", "probable")
+        preview = self.classifier.classify_inner_names("Game.zip", ["Game.pbp"])
+        self.assertEqual(decision.warnings, preview.warnings)
+        self.assertEqual(decision.warnings_meta, preview.warnings_meta)
+        self.assertTrue(any("no acepta .zip" in warning for warning in decision.warnings))
+
+    def test_zip_corrupt_is_unknown_with_empty_candidates_and_code(self):
         decision = self.assert_decision(self.make("Game.zip", b"not a zip"), None, "unknown")
         self.assertIn("corrupto", decision.reason)
+        self.assertEqual(decision.candidates, ())
+        self.assertEqual(decision.error_code, "archive.zip.corrupt")
+        self.assertEqual(decision.reason_code, "archive.zip.corrupt")
+
+    def test_zip_invalid_utf8_name_is_corrupt_not_500(self):
+        path = self.make_zip("Bad.zip", [("AAAAAA.nes", b"data")])
+        patch_zip_entry(path, "AAAAAA.nes", flags=0x800, filename=b"Bad\xff\xfeX.nes")
+        decision = self.assert_decision(path, None, "unknown")
+        self.assertEqual(decision.candidates, ())
+        self.assertEqual(decision.error_code, "archive.zip.corrupt")
+
+    def test_zip_unsupported_extract_version_is_corrupt_not_500(self):
+        path = self.make_zip("Version.zip", [("Game.nes", b"data")])
+        patch_zip_entry(path, "Game.nes", extract_version=64)
+        decision = self.assert_decision(path, None, "unknown")
+        self.assertEqual(decision.candidates, ())
+        self.assertEqual(decision.error_code, "archive.zip.corrupt")
+
+    def test_zip_encrypted_is_unknown_with_empty_candidates_and_code(self):
+        path = self.make_zip("Encrypted.zip", [("Game.nes", b"data")])
+        patch_zip_entry(path, "Game.nes", flags=0x1)
+        decision = self.assert_decision(path, None, "unknown")
+        self.assertEqual(decision.candidates, ())
+        self.assertEqual(decision.error_code, "archive.zip.encrypted")
+        self.assertIn("cifrado", decision.reason)
+
+    def test_zip_empty_is_unknown_with_empty_candidates_and_code(self):
+        path = self.make_zip("Empty.zip", [])
+        decision = self.assert_decision(path, None, "unknown")
+        self.assertEqual(decision.candidates, ())
+        self.assertEqual(decision.error_code, "archive.zip.empty")
+        self.assertIn("vacío", decision.reason)
+
+    def test_zip_second_open_errors_are_corrupt(self):
+        errors = (
+            UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad"),
+            NotImplementedError("zip file version 6.4"),
+            EOFError("truncated"),
+            ValueError("bad"),
+            struct.error("bad"),
+        )
+        for error in errors:
+            with self.subTest(error=type(error).__name__):
+                with mock.patch(
+                    "knulli_webdrop.classify.archives.inner_names",
+                    return_value=["Game.nes"],
+                ):
+                    with mock.patch(
+                        "knulli_webdrop.classify.zipfile.ZipFile",
+                        side_effect=error,
+                    ):
+                        decision = self.classifier.classify_file(
+                            Path("x.zip"), name="Game.zip"
+                        )
+                self.assertEqual(decision.candidates, ())
+                self.assertEqual(decision.error_code, "archive.zip.corrupt")
+                self.assertEqual(decision.reason, "El .zip está corrupto.")
 
     def test_7z_uses_inner_names(self):
         with mock.patch(
             "knulli_webdrop.classify.archives.inner_names", return_value=["Game.gb"]
         ):
             self.assert_decision(Path("x.7z"), "gb", "probable")
+
+    def test_7z_archive_error_has_empty_candidates_and_code(self):
+        with mock.patch(
+            "knulli_webdrop.classify.archives.inner_names",
+            side_effect=archives.ArchiveError(
+                "El .7z está cifrado.", "archive.7z.encrypted"
+            ),
+        ):
+            decision = self.classifier.classify_file(Path("x.7z"), name="Game.7z")
+        self.assertEqual((decision.system, decision.confidence), (None, "unknown"))
+        self.assertEqual(decision.candidates, ())
+        self.assertEqual(decision.error_code, "archive.7z.encrypted")
+        self.assertEqual(decision.reason_code, "archive.7z.encrypted")
 
     def test_zip_with_staging_suffix_is_inspected(self):
         source = self.make_zip("Game.zip", [("Game.nes", b"data")])
@@ -171,6 +293,30 @@ class ClassifyFileTests(unittest.TestCase):
             decision = self.classifier.classify_file(Path("abc.part"), name="Game.7z")
         self.assertEqual((decision.system, decision.confidence), ("gb", "probable"))
         inner_names.assert_called_once_with(Path("abc.part"), "7z")
+
+    def test_explicit_container_warning_helper(self):
+        self.assertIsNone(self.classifier.explicit_container_warning("nes", "zip"))
+        self.assertEqual(
+            self.classifier.explicit_container_warning("psx", "zip"),
+            "PlayStation no acepta .zip: es posible que no aparezca.",
+        )
+
+    def test_verify_archive_warnings(self):
+        path = self.make_zip("Game.zip", [("Game.nes", b"data")])
+        self.assertEqual(self.classifier.verify_archive(path, "Game.zip", "nes"), ())
+        self.assertEqual(
+            self.classifier.verify_archive(path, "Game.zip", "psx"),
+            ("PlayStation no acepta .zip: es posible que no aparezca.",),
+        )
+        bad = self.make("Bad.zip", b"not a zip")
+        self.assertEqual(
+            self.classifier.verify_archive(bad, "Bad.zip", "nes"),
+            ("El .zip está corrupto.",),
+        )
+        self.assertEqual(
+            self.classifier.verify_archive(self.make("Game.nes", b"data"), "Game.nes", "psx"),
+            (),
+        )
 
 
 if __name__ == "__main__":

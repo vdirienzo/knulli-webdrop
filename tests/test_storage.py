@@ -39,6 +39,8 @@ class SafeNameTests(unittest.TestCase):
                 self.assertEqual(
                     caught.exception.message, "El nombre tiene caracteres no válidos."
                 )
+                self.assertEqual(caught.exception.code, "storage.invalid_chars")
+                self.assertEqual(caught.exception.params, {})
 
     def test_safe_name_rejects_exfat_invalid_characters(self):
         for name in ['a:b', 'a?b', 'a*b', 'a"b', 'a<b', 'a>b', 'a|b']:
@@ -55,6 +57,7 @@ class SafeNameTests(unittest.TestCase):
             safe_name("a" * 201)
         self.assertEqual(caught.exception.status, 400)
         self.assertEqual(caught.exception.message, "El nombre es demasiado largo.")
+        self.assertEqual(caught.exception.code, "storage.name_too_long")
         self.assertEqual(safe_name("a" * 200), "a" * 200)
 
     def test_safe_name_counts_bytes_not_characters(self):
@@ -64,18 +67,36 @@ class SafeNameTests(unittest.TestCase):
             safe_name("\u00e9" * 101)
         self.assertEqual(caught.exception.status, 400)
         self.assertEqual(caught.exception.message, "El nombre es demasiado largo.")
+        self.assertEqual(caught.exception.code, "storage.name_too_long")
 
     def test_safe_name_rejects_empty_name(self):
         with self.assertRaises(StorageError) as caught:
             safe_name("")
         self.assertEqual(caught.exception.status, 400)
         self.assertEqual(caught.exception.message, "El nombre está vacío.")
+        self.assertEqual(caught.exception.code, "storage.empty_name")
 
     def test_safe_name_rejects_invalid_utf8(self):
         with self.assertRaises(StorageError) as caught:
             safe_name("game\ud800.sfc")
         self.assertEqual(caught.exception.status, 400)
         self.assertEqual(caught.exception.message, "El nombre no es UTF-8 válido.")
+        self.assertEqual(caught.exception.code, "storage.invalid_utf8")
+
+
+class StorageErrorTests(unittest.TestCase):
+    def test_default_code_and_params(self):
+        error = StorageError(500, "Fallo.", extra_value=1)
+        self.assertEqual(error.status, 500)
+        self.assertEqual(error.message, "Fallo.")
+        self.assertEqual(error.code, "storage.error")
+        self.assertEqual(error.params, {})
+        self.assertEqual(error.extra, {"extra_value": 1})
+
+    def test_code_and_params_are_keyword_only(self):
+        error = StorageError(400, "Fallo.", code="storage.custom", params={"x": 1})
+        self.assertEqual(error.code, "storage.custom")
+        self.assertEqual(error.params, {"x": 1})
 
 
 class FindExistingTests(unittest.TestCase):
@@ -110,6 +131,7 @@ class FindExistingTests(unittest.TestCase):
                 find_existing(self.directory, "Game.sfc")
         self.assertEqual(caught.exception.status, 500)
         self.assertEqual(caught.exception.message, "No se pudo leer la carpeta.")
+        self.assertEqual(caught.exception.code, "storage.dir_unreadable")
 
 
 class StorageTests(unittest.TestCase):
@@ -149,6 +171,7 @@ class StorageTests(unittest.TestCase):
             self.storage.place(temp, "snes", "Game.sfc")
         self.assertEqual(caught.exception.status, 409)
         self.assertEqual(caught.exception.extra, {"exists": True})
+        self.assertEqual(caught.exception.code, "storage.exists_file")
         self.assertEqual((target_dir / "game.sfc").read_bytes(), b"old")
         self.assertTrue(temp.exists())
 
@@ -199,6 +222,7 @@ class StorageTests(unittest.TestCase):
             self.storage.place(temp, "snes", "Game.sfc", overwrite=True)
         self.assertEqual(caught.exception.status, 409)
         self.assertEqual(caught.exception.extra, {"exists": True})
+        self.assertEqual(caught.exception.code, "storage.exists_dir")
         self.assertEqual((folder / "keep.bin").read_bytes(), b"keep")
         self.assertTrue(temp.exists())
 
@@ -207,6 +231,7 @@ class StorageTests(unittest.TestCase):
         with self.assertRaises(StorageError) as caught:
             self.storage.place(temp, "snes", "../escape.sfc")
         self.assertEqual(caught.exception.status, 400)
+        self.assertEqual(caught.exception.code, "storage.invalid_chars")
         self.assertFalse(self.roms.exists())
         self.assertTrue(temp.exists())
 
@@ -224,6 +249,7 @@ class StorageTests(unittest.TestCase):
             caught.exception.message,
             "No se pudo guardar el archivo: la carpeta temporal está en otro disco.",
         )
+        self.assertEqual(caught.exception.code, "storage.cross_device")
         self.assertEqual((target_dir / "Game.sfc").read_bytes(), b"old")
         self.assertTrue(temp.exists())
 
@@ -236,6 +262,7 @@ class StorageTests(unittest.TestCase):
                 self.storage.place(temp, "snes", "Game.sfc")
         self.assertEqual(caught.exception.status, 500)
         self.assertEqual(caught.exception.message, "No se pudo guardar el archivo.")
+        self.assertEqual(caught.exception.code, "storage.save_failed")
         self.assertTrue(temp.exists())
 
     def test_move_between_systems(self):
@@ -252,6 +279,7 @@ class StorageTests(unittest.TestCase):
         with self.assertRaises(StorageError) as caught:
             self.storage.move("Game.sfc", "snes", "megadrive")
         self.assertEqual(caught.exception.status, 404)
+        self.assertEqual(caught.exception.code, "storage.not_in_source")
         self.assertFalse((self.roms / "megadrive").exists())
 
     def test_move_conflict_is_409_and_keeps_source(self):
@@ -265,6 +293,7 @@ class StorageTests(unittest.TestCase):
             self.storage.move("Game.sfc", "snes", "megadrive")
         self.assertEqual(caught.exception.status, 409)
         self.assertEqual(caught.exception.extra, {"exists": True})
+        self.assertEqual(caught.exception.code, "storage.exists_dest")
         self.assertEqual((source_dir / "Game.sfc").read_bytes(), b"rom")
         self.assertEqual((target_dir / "game.sfc").read_bytes(), b"other")
 
@@ -279,6 +308,7 @@ class StorageTests(unittest.TestCase):
                 self.storage.move("Game.sfc", "snes", "megadrive")
         self.assertEqual(caught.exception.status, 500)
         self.assertEqual(caught.exception.message, "No se pudo mover el archivo.")
+        self.assertEqual(caught.exception.code, "storage.move_failed")
         self.assertEqual((source_dir / "Game.sfc").read_bytes(), b"rom")
 
     def test_cleanup_staging_removes_leftovers(self):

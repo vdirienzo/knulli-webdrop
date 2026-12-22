@@ -20,10 +20,20 @@ INVALID_CHARACTERS = '"*:<>?|'
 class StorageError(Exception):
     """A failure with an HTTP status and a message to show the user."""
 
-    def __init__(self, status: int, message: str, **extra):
+    def __init__(
+        self,
+        status: int,
+        message: str,
+        *,
+        code: str = "storage.error",
+        params: dict | None = None,
+        **extra,
+    ):
         super().__init__(message)
         self.status = status
         self.message = message
+        self.code = code
+        self.params = {} if params is None else params
         self.extra = extra
 
 
@@ -31,13 +41,17 @@ def safe_name(name: str) -> str:
     """Return the NFC form of `name`, or raise StorageError(400) if exFAT rejects it."""
     name = unicodedata.normalize("NFC", name)
     if not name:
-        raise StorageError(400, "El nombre está vacío.")
+        raise StorageError(400, "El nombre está vacío.", code="storage.empty_name")
     try:
         encoded = name.encode("utf-8")
     except UnicodeEncodeError:
-        raise StorageError(400, "El nombre no es UTF-8 válido.") from None
+        raise StorageError(
+            400, "El nombre no es UTF-8 válido.", code="storage.invalid_utf8"
+        ) from None
     if len(encoded) > MAX_NAME_BYTES:
-        raise StorageError(400, "El nombre es demasiado largo.")
+        raise StorageError(
+            400, "El nombre es demasiado largo.", code="storage.name_too_long"
+        )
     if (
         "/" in name
         or "\\" in name
@@ -46,7 +60,9 @@ def safe_name(name: str) -> str:
         or name.startswith(".")
         or name.endswith((".", " "))
     ):
-        raise StorageError(400, "El nombre tiene caracteres no válidos.")
+        raise StorageError(
+            400, "El nombre tiene caracteres no válidos.", code="storage.invalid_chars"
+        )
     return name
 
 
@@ -69,7 +85,9 @@ def find_existing(directory: Path, name: str) -> str | None:
     except (FileNotFoundError, NotADirectoryError):
         return None
     except OSError as error:
-        raise StorageError(500, "No se pudo leer la carpeta.") from error
+        raise StorageError(
+            500, "No se pudo leer la carpeta.", code="storage.dir_unreadable"
+        ) from error
     wanted = name.upper()
     for entry in entries:
         if len(entry) == len(name) and entry.upper() == wanted:
@@ -105,11 +123,17 @@ class Storage:
             existing = find_existing(target_dir, name)
             if existing and not overwrite:
                 raise StorageError(
-                    409, "Ya existe un archivo con ese nombre.", exists=True
+                    409,
+                    "Ya existe un archivo con ese nombre.",
+                    code="storage.exists_file",
+                    exists=True,
                 )
             if existing and os.path.isdir(target_dir / existing):
                 raise StorageError(
-                    409, "Ya existe una carpeta con ese nombre.", exists=True
+                    409,
+                    "Ya existe una carpeta con ese nombre.",
+                    code="storage.exists_dir",
+                    exists=True,
                 )
             if existing and existing != name:
                 # A case variant on a disk that tells cases apart: drop it so the
@@ -125,8 +149,11 @@ class Storage:
                     500,
                     "No se pudo guardar el archivo: "
                     "la carpeta temporal está en otro disco.",
+                    code="storage.cross_device",
                 ) from error
-            raise StorageError(500, "No se pudo guardar el archivo.") from error
+            raise StorageError(
+                500, "No se pudo guardar el archivo.", code="storage.save_failed"
+            ) from error
         return target
 
     def move(self, name: str, src_system: str, dst_system: str) -> Path:
@@ -134,7 +161,9 @@ class Storage:
         name = safe_name(name)
         source = self.system_dir(src_system) / name
         if not os.path.isfile(source) or os.path.islink(source):
-            raise StorageError(404, "El archivo ya no está en ese sistema.")
+            raise StorageError(
+                404, "El archivo ya no está en ese sistema.", code="storage.not_in_source"
+            )
         target_dir = self.system_dir(dst_system)
         target = target_dir / name
         try:
@@ -143,11 +172,14 @@ class Storage:
                 raise StorageError(
                     409,
                     "Ya existe un archivo con ese nombre en el sistema destino.",
+                    code="storage.exists_dest",
                     exists=True,
                 )
             os.replace(source, target)
         except OSError as error:
-            raise StorageError(500, "No se pudo mover el archivo.") from error
+            raise StorageError(
+                500, "No se pudo mover el archivo.", code="storage.move_failed"
+            ) from error
         return target
 
     def cleanup_staging(self) -> int:
