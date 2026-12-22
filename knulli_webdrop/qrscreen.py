@@ -1,47 +1,32 @@
 """Full-screen SDL2 QR screen for KNULLI WebDrop.
 
-The Tools entry shows the address as a QR code on the console display; any
-button or key closes the screen and returns to EmulationStation. When SDL2 or
-the window is not available, the caller falls back to printing the address
-and posting it to the EmulationStation message box.
+Renders a pure black-on-white QR card with a fixed 4-module quiet zone,
+surrounded by the active theme palette, localized footer and optional PIN
+plate.  The SDL2 binding is ctypes-only and no external packages are used.
 """
 
 from __future__ import annotations
 
-import argparse
 import ctypes
 import ctypes.util
-import signal
+import ipaddress
 import socket
-import sys
-import time
 import urllib.request
-from pathlib import Path
+
+from . import i18n, themes
 
 try:
     from . import qr
 except ImportError:  # pragma: no cover - qr ships with the app
     qr = None  # type: ignore[assignment]
 
-DEFAULT_STATE_DIR = "/userdata/system/tools/knulli-webdrop"
+TITLE = "KNULLI WebDrop"
 DEFAULT_PORT = 8080
 DEFAULT_ES_API = "http://127.0.0.1:1234"
 
-TITLE = "KNULLI WebDrop"
-MISSING_TOKEN = "No se encontró el token de KNULLI WebDrop."
-QR_ERROR = "No se pudo generar el código QR."
-FOOTER_LINES = (
-    "ESCANEA EL CODIGO CON TU MOVIL",
-    "PULSA UN BOTON PARA VOLVER",
-)
-
-# Page palette.
-BACKGROUND = (26, 27, 38)
-CARD = (255, 255, 255)
-QR_DARK = (0, 0, 0)
-TITLE_COLOR = (122, 162, 247)
-FOOTER_COLOR = (201, 209, 225)
-
+CARD = themes.QR_LIGHT
+QR_LIGHT = themes.QR_LIGHT
+QR_DARK = themes.QR_DARK
 QUIET_ZONE = 4
 
 # 5x7 bitmap font: uppercase ASCII, digits, space and basic punctuation.
@@ -99,41 +84,74 @@ _FONT = {
     "'": ("00100", "00100", "01000", "00000", "00000", "00000", "00000"),
 }
 
+# Composed Spanish glyphs: 3 head rows (accent A, accent B, blank) plus the
+# 7 base rows.  Their base rows line up with the ASCII baseline; the head
+# extends three glyph rows above it.
+_ACCENT_HEAD = ("00110", "01100", "00000")
+for _char, _base in (
+    ("Á", "A"),
+    ("É", "E"),
+    ("Í", "I"),
+    ("Ó", "O"),
+    ("Ú", "U"),
+):
+    _FONT[_char] = _ACCENT_HEAD + _FONT[_base]
+_FONT["Ü"] = ("00000", "01010", "00000") + _FONT["U"]
+_FONT["Ñ"] = ("01101", "10010", "00000") + _FONT["N"]
+_FONT["¿"] = ("00100", "00000", "00100", "01000", "10000", "10001", "01110")
+_FONT["¡"] = ("00100", "00000", "00100", "00100", "00100", "00100", "00100")
+FONT = _FONT
 
-def build_url(host: str, port: int, token: str) -> str:
-    """Return the address a phone browser opens to start a session."""
+
+def build_url(host: str, port: int, pin: str | None = None) -> str:
+    """Return the address a phone browser opens; PIN is optional."""
     if ":" in host and not (host.startswith("[") and host.endswith("]")):
         host = f"[{host}]"
-    return f"http://{host}:{port}/?token={token}"
+    url = f"http://{host}:{port}/"
+    if pin:
+        url += f"?pin={pin}"
+    return url
 
 
-def lan_ip() -> str:
-    """Return the address other devices on the same network can reach."""
+def lan_ip() -> str | None:
+    """Return a usable non-loopback IPv4 address, or None when unavailable."""
+    address = None
     sock = None
     try:
         # Connecting a UDP socket sends nothing: it only picks the route.
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.connect(("8.8.8.8", 80))
-        return sock.getsockname()[0]
-    except OSError:
-        return "127.0.0.1"
+        address = sock.getsockname()[0]
+    except (OSError, IndexError, TypeError, ValueError):
+        address = None
     finally:
         if sock is not None:
             try:
                 sock.close()
             except OSError:
                 pass
-
-
-def read_token(state_dir: Path) -> str:
-    """Return the token the server wrote, or raise ValueError when unreadable."""
+    if not isinstance(address, str) or not address:
+        return None
     try:
-        token = (Path(state_dir) / "token").read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError):
-        raise ValueError(MISSING_TOKEN) from None
-    if not token:
-        raise ValueError(MISSING_TOKEN)
-    return token
+        parsed = ipaddress.ip_address(address)
+    except ValueError:
+        return None
+    if parsed.is_loopback or parsed.is_unspecified:
+        return None
+    return address
+
+
+def missing_glyphs(text: str) -> list[str]:
+    """Return the characters of ``text`` missing from the bitmap font."""
+    missing: list[str] = []
+    seen: set[str] = set()
+    for char in str(text).upper():
+        if char in ("\n", "\r"):
+            continue
+        if char not in _FONT and char not in seen:
+            seen.add(char)
+            missing.append(char)
+    return missing
 
 
 def post_message(es_api: str, text: str) -> bool:
@@ -173,10 +191,16 @@ def _text_width(text: str, scale: int) -> int:
 
 
 def _draw_text(buffer, width, height, text, x, y, scale, color):
+    upper = text.upper()
+    for char in upper:
+        if char not in _FONT:
+            raise ValueError(f"missing glyph: {char!r}")
     cursor = x
-    for char in text.upper():
-        glyph = _FONT.get(char, _FONT[" "])
+    for char in upper:
+        glyph = _FONT[char]
+        head = len(glyph) - 7
         for gy, row in enumerate(glyph):
+            draw_y = y + (gy - head) * scale
             for gx, bit in enumerate(row):
                 if bit == "1":
                     _fill_rect(
@@ -184,7 +208,7 @@ def _draw_text(buffer, width, height, text, x, y, scale, color):
                         width,
                         height,
                         cursor + gx * scale,
-                        y + gy * scale,
+                        draw_y,
                         scale,
                         scale,
                         color,
@@ -192,51 +216,394 @@ def _draw_text(buffer, width, height, text, x, y, scale, color):
         cursor += 6 * scale
 
 
-def render_canvas(matrix, width: int = 640, height: int = 480) -> bytearray:
-    """Draw the QR card, title and footer into a 24-bit RGB buffer."""
+def _mix(a, b, amount):
+    return tuple(int(a[index] * (1.0 - amount) + b[index] * amount) for index in range(3))
+
+
+def _fill_chamfer(
+    buffer, width, height, x, y, w, h, cut, border_color, fill_color
+):
+    """Draw a chamfered rectangle with a 1 px border and optional fill."""
+    if w <= 0 or h <= 0:
+        return
+    cut = max(0, min(cut, w // 2, h // 2))
+    for i in range(h):
+        inset = cut - min(i, h - 1 - i) if cut > 0 else 0
+        inset = max(0, inset)
+        _fill_rect(
+            buffer, width, height, x + inset, y + i, w - 2 * inset, 1, border_color
+        )
+    if fill_color is None or w < 3 or h < 3:
+        return
+    for i in range(1, h - 1):
+        inset = cut - 1 - min(i - 1, h - 2 - i)
+        inset = max(0, inset)
+        _fill_rect(
+            buffer,
+            width,
+            height,
+            x + 1 + inset,
+            y + i,
+            w - 2 - 2 * inset,
+            1,
+            fill_color,
+        )
+
+
+def _scaled(value, scale):
+    return int(round(value * scale))
+
+
+def _thickness(value, scale):
+    return max(1, int(round(value * scale)))
+
+
+def _draw_background(buffer, width, height, scale, sdl):
+    _fill_rect(buffer, width, height, 0, 0, width, height, sdl["SD_BG"])
+    grid_step = max(2, _scaled(40, scale))
+    grid_thick = _thickness(1, scale)
+    for gx in range(0, width, grid_step):
+        _fill_rect(buffer, width, height, gx, 0, grid_thick, height, sdl["SD_GRID"])
+    for gy in range(0, height, grid_step):
+        _fill_rect(buffer, width, height, 0, gy, width, grid_thick, sdl["SD_GRID"])
+    scan_start = _scaled(2, scale)
+    scan_step = max(1, _scaled(4, scale))
+    scan_thick = _thickness(1, scale)
+    for sy in range(scan_start, height, scan_step):
+        _fill_rect(
+            buffer, width, height, 0, sy, width, scan_thick, sdl["SD_SCAN"]
+        )
+    if width >= 64 and height >= 64:
+        top_rows = max(1, _scaled(120, scale))
+        bottom_rows = max(1, _scaled(140, scale))
+        top_color = _mix(sdl["SD_BG"], sdl["SD_ACCENT2"], 0.07)
+        bottom_color = _mix(sdl["SD_BG"], sdl["SD_ACCENT"], 0.06)
+        for i in range(top_rows):
+            span = (i * 3) // 2
+            if span > 0:
+                _fill_rect(buffer, width, height, width - span, i, span, 1, top_color)
+        for i in range(bottom_rows):
+            span = (i * 3) // 2
+            if span > 0:
+                _fill_rect(
+                    buffer,
+                    width,
+                    height,
+                    0,
+                    height - bottom_rows + i,
+                    span,
+                    1,
+                    bottom_color,
+                )
+
+
+def _draw_header(buffer, width, height, scale, theme, locale):
+    sdl = theme.sdl
+    accent = sdl["SD_ACCENT"]
+    accent2 = sdl["SD_ACCENT2"]
+    text_color = sdl["SD_TEXT"]
+    deep = sdl["SD_DEEP"]
+    line = sdl["SD_LINE"]
+    bg = sdl["SD_BG"]
+
+    # Slash mark: three slanted strokes, 20 px tall at 640x480.
+    mark_width = _thickness(2, scale)
+    mark_thick = _thickness(1, scale)
+    for yy in range(8, 28):
+        for x0, color in ((16, accent), (22, accent2), (28, accent)):
+            xx = x0 + int((28 - yy) * 0.62)
+            _fill_rect(
+                buffer,
+                width,
+                height,
+                _scaled(xx, scale),
+                _scaled(yy, scale),
+                mark_width,
+                mark_thick,
+                color,
+            )
+
+    # Wordmark: KNULLI // WEBDROP, scale 3 at 640x480, starting x=44, y=8.
+    wordmark_scale = max(1, int(round(3 * scale)))
+    wordmark_x = _scaled(44, scale)
+    wordmark_y = _scaled(8, scale)
+    cursor = wordmark_x
+    for part, color in (
+        ("KNULLI", text_color),
+        (" // ", accent),
+        ("WEBDROP", text_color),
+    ):
+        _draw_text(
+            buffer,
+            width,
+            height,
+            part,
+            cursor,
+            wordmark_y,
+            wordmark_scale,
+            color,
+        )
+        cursor += len(part) * 6 * wordmark_scale
+    wordmark_right = wordmark_x + _text_width(
+        "KNULLI // WEBDROP", wordmark_scale
+    )
+
+    # Right-aligned chips: theme chip at the right edge, language chip left.
+    chip_scale = max(1, int(round(2 * scale)))
+    chip_pad = max(1, _scaled(6, scale))
+    chip_top = _scaled(8, scale)
+    chip_bottom = _scaled(28, scale)
+    chip_h = max(1, chip_bottom - chip_top)
+    chip_cut = max(1, _scaled(4, scale))
+    theme_label = theme.label.upper()
+    language_label = locale.upper()
+
+    def chip_width(label):
+        return _text_width(label, chip_scale) + 2 * chip_pad
+
+    theme_w = chip_width(theme_label)
+    lang_w = chip_width(language_label)
+    chip_right = _scaled(624, scale)
+    gap = max(1, _scaled(6, scale))
+    theme_x = chip_right - theme_w
+    lang_x = theme_x - gap - lang_w
+    clearance = max(1, _scaled(8, scale))
+    draw_theme = len(theme_label) <= 11 and lang_x >= wordmark_right + clearance
+    if not draw_theme:
+        lang_x = chip_right - lang_w
+
+    def draw_chip(cx, label, color):
+        border = _mix(bg, color, 0.6)
+        _fill_chamfer(
+            buffer,
+            width,
+            height,
+            cx,
+            chip_top,
+            chip_width(label),
+            chip_h,
+            chip_cut,
+            border,
+            deep,
+        )
+        _draw_text(
+            buffer,
+            width,
+            height,
+            label,
+            cx + chip_pad,
+            _scaled(11, scale),
+            chip_scale,
+            color,
+        )
+
+    if draw_theme:
+        draw_chip(theme_x, theme_label, accent)
+    draw_chip(lang_x, language_label, accent2)
+
+    # Header rule y=36: 1 px SD_LINE with two accent segments at the left.
+    rule_y = _scaled(36, scale)
+    rule_thick = _thickness(1, scale)
+    _fill_rect(buffer, width, height, 0, rule_y, width, rule_thick, line)
+    _fill_rect(
+        buffer,
+        width,
+        height,
+        0,
+        rule_y,
+        max(1, _scaled(96, scale)),
+        rule_thick,
+        accent,
+    )
+    _fill_rect(
+        buffer,
+        width,
+        height,
+        _scaled(96, scale),
+        rule_y,
+        max(1, _scaled(8, scale)),
+        rule_thick,
+        accent2,
+    )
+
+
+def _draw_rule(buffer, width, height, scale, sdl, y, accent_color, accent_width):
+    rule_y = _scaled(y, scale)
+    rule_thick = _thickness(1, scale)
+    _fill_rect(buffer, width, height, 0, rule_y, width, rule_thick, sdl["SD_LINE"])
+    _fill_rect(
+        buffer,
+        width,
+        height,
+        0,
+        rule_y,
+        max(1, _scaled(accent_width, scale)),
+        rule_thick,
+        accent_color,
+    )
+
+
+def _group_pin(pin) -> str:
+    text = str(pin)
+    if len(text) == 6 and text.isdigit():
+        return f"{text[:3]} {text[3:]}"
+    return text
+
+
+def _draw_pin_plate(buffer, width, height, scale, sdl, pin):
+    pad = _scaled(16, scale)
+    gap = _scaled(14, scale)
+    label_scale = max(1, int(round(2 * scale)))
+    digits_scale = max(2, int(round(4 * scale)))
+    label = "PIN"
+    digits = _group_pin(pin)
+    label_width = _text_width(label, label_scale)
+    digits_width = _text_width(digits, digits_scale)
+    plate_w = pad + label_width + gap + digits_width + pad
+    plate_h = max(1, _scaled(36, scale))
+    plate_x = (width - plate_w) // 2
+    plate_y = _scaled(380, scale)
+    cut = max(1, _scaled(6, scale))
+    _fill_chamfer(
+        buffer,
+        width,
+        height,
+        plate_x,
+        plate_y,
+        plate_w,
+        plate_h,
+        cut,
+        sdl["SD_LINE_HI"],
+        sdl["SD_DEEP"],
+    )
+    _fill_rect(
+        buffer,
+        width,
+        height,
+        plate_x + _scaled(6, scale),
+        plate_y,
+        max(1, _scaled(48, scale)),
+        max(1, _scaled(2, scale)),
+        sdl["SD_ACCENT"],
+    )
+    _draw_text(
+        buffer,
+        width,
+        height,
+        label,
+        plate_x + pad,
+        _scaled(391, scale),
+        label_scale,
+        sdl["SD_MUTED"],
+    )
+    _draw_text(
+        buffer,
+        width,
+        height,
+        digits,
+        plate_x + pad + label_width + gap,
+        _scaled(388, scale),
+        digits_scale,
+        sdl["SD_PIN"],
+    )
+
+
+def _draw_footer_lines(buffer, width, height, scale, sdl, lines, first_y):
+    footer_scale = max(1, int(round(2 * scale)))
+    pitch = 11 * footer_scale
+    for index, line in enumerate(lines):
+        line_y = _scaled(first_y, scale) + index * pitch
+        line_x = max(0, (width - _text_width(line, footer_scale)) // 2)
+        _draw_text(
+            buffer,
+            width,
+            height,
+            line,
+            line_x,
+            line_y,
+            footer_scale,
+            sdl["SD_MUTED"],
+        )
+
+
+def _wrap_text(text: str, max_width: int, scale: int) -> list[str]:
+    lines: list[str] = []
+    paragraphs = str(text).splitlines()
+    if not paragraphs:
+        return []
+    for paragraph in paragraphs:
+        words = paragraph.split()
+        if not words:
+            lines.append("")
+            continue
+        current = ""
+        for word in words:
+            candidate = word if not current else f"{current} {word}"
+            if _text_width(candidate, scale) <= max_width:
+                current = candidate
+                continue
+            if current:
+                lines.append(current)
+                current = ""
+            while _text_width(word, scale) > max_width:
+                take = len(word)
+                while take > 1 and _text_width(word[:take], scale) > max_width:
+                    take -= 1
+                lines.append(word[:take])
+                word = word[take:]
+            current = word
+        if current:
+            lines.append(current)
+    return lines
+
+
+def render_canvas(
+    matrix,
+    *,
+    theme_id: str = "cyberpunk",
+    language: str = "es",
+    pin: str | None = None,
+    width: int = 640,
+    height: int = 480,
+) -> bytearray:
+    """Draw the themed QR screen into a 24-bit RGB buffer."""
     width = max(1, int(width))
     height = max(1, int(height))
-    buffer = bytearray(bytes(BACKGROUND) * (width * height))
+    scale = min(width / 640.0, height / 480.0)
+    theme = themes.get_theme(theme_id)
+    sdl = theme.sdl
+    locale = i18n.normalize_locale(language) or i18n.DEFAULT_LOCALE
+    buffer = bytearray(bytes(sdl["SD_BG"]) * (width * height))
 
-    margin = max(2, height // 48)
-    title_scale = max(1, min(4, width // 160, height // 120))
-    title = TITLE.upper()
-    title_x = max(0, (width - _text_width(title, title_scale)) // 2)
-    title_y = margin
-    _draw_text(buffer, width, height, title, title_x, title_y, title_scale, TITLE_COLOR)
+    _draw_background(buffer, width, height, scale, sdl)
+    _draw_header(buffer, width, height, scale, theme, locale)
 
-    footer_scale = max(1, min(3, width // 240, height // 200))
-    line_height = 7 * footer_scale
-    line_gap = max(1, 2 * footer_scale)
-    footer_block = len(FOOTER_LINES) * line_height + (len(FOOTER_LINES) - 1) * line_gap
-    footer_top = height - margin - footer_block
-    for index, line in enumerate(FOOTER_LINES):
-        line_x = max(0, (width - _text_width(line, footer_scale)) // 2)
-        line_y = footer_top + index * (line_height + line_gap)
-        _draw_text(
-            buffer, width, height, line, line_x, line_y, footer_scale, FOOTER_COLOR
-        )
+    line1_key = "qr.footer.scan_or_pin" if pin else "qr.footer.scan"
+    footer_lines = (
+        i18n.translate(locale, line1_key),
+        i18n.translate(locale, "qr.footer.back"),
+    )
+    _draw_rule(buffer, width, height, scale, sdl, 424, sdl["SD_ACCENT2"], 64)
+    _draw_footer_lines(buffer, width, height, scale, sdl, footer_lines, 434)
 
-    rows = len(matrix)
+    if pin:
+        _draw_pin_plate(buffer, width, height, scale, sdl, pin)
+
+    rows = len(matrix) if matrix else 0
     cols = max((len(row) for row in matrix), default=0)
     if rows and cols:
-        gap = max(2, margin // 2)
-        card_top_limit = title_y + 7 * title_scale + gap
-        card_bottom_limit = footer_top - gap
-        total_rows = rows + 2 * QUIET_ZONE
-        total_cols = cols + 2 * QUIET_ZONE
-        side_margin = max(2, width // 40)
-        available_width = max(1, width - 2 * side_margin)
-        available_height = max(1, card_bottom_limit - card_top_limit)
-        module = max(
-            1,
-            min(available_width // total_cols, available_height // total_rows),
+        n = max(rows, cols)
+        total = n + 2 * QUIET_ZONE
+        band_top = _scaled(46, scale)
+        band_bottom = _scaled(372 if pin else 416, scale)
+        band = max(1, band_bottom - band_top)
+        module = max(1, band // total)
+        card = total * module
+        card_x = (width - card) // 2
+        card_y = band_top + (band - card) // 2
+        _fill_rect(
+            buffer, width, height, card_x, card_y, card, card, QR_LIGHT
         )
-        card_width = total_cols * module
-        card_height = total_rows * module
-        card_x = max(0, (width - card_width) // 2)
-        card_y = card_top_limit + max(0, (available_height - card_height) // 2)
-        _fill_rect(buffer, width, height, card_x, card_y, card_width, card_height, CARD)
         qr_x = card_x + QUIET_ZONE * module
         qr_y = card_y + QUIET_ZONE * module
         for row_index, row in enumerate(matrix):
@@ -252,6 +619,112 @@ def render_canvas(matrix, width: int = 640, height: int = 480) -> bytearray:
                         module,
                         QR_DARK,
                     )
+    return buffer
+
+
+def render_message_canvas(
+    title: str,
+    body: str,
+    *,
+    theme_id: str = "cyberpunk",
+    language: str = "es",
+    width: int = 640,
+    height: int = 480,
+) -> bytearray:
+    """Draw a localized state/error screen with a wrapped body and back line."""
+    width = max(1, int(width))
+    height = max(1, int(height))
+    scale = min(width / 640.0, height / 480.0)
+    theme = themes.get_theme(theme_id)
+    sdl = theme.sdl
+    locale = i18n.normalize_locale(language) or i18n.DEFAULT_LOCALE
+    for text in (str(title), str(body)):
+        missing = missing_glyphs(text)
+        if missing:
+            raise ValueError(f"missing glyph: {missing[0]!r}")
+    buffer = bytearray(bytes(sdl["SD_BG"]) * (width * height))
+
+    _draw_background(buffer, width, height, scale, sdl)
+    _draw_header(buffer, width, height, scale, theme, locale)
+
+    panel_x = _scaled(48, scale)
+    panel_top = _scaled(56, scale)
+    panel_bottom = _scaled(408, scale)
+    panel_w = max(1, _scaled(544, scale))
+    panel_h = max(1, panel_bottom - panel_top)
+    cut = max(1, _scaled(12, scale))
+    accent = sdl["SD_WARN"]
+    _fill_chamfer(
+        buffer,
+        width,
+        height,
+        panel_x,
+        panel_top,
+        panel_w,
+        panel_h,
+        cut,
+        sdl["SD_LINE_HI"],
+        sdl["SD_PANEL"],
+    )
+    rail_w = max(1, _scaled(4, scale))
+    _fill_rect(
+        buffer,
+        width,
+        height,
+        panel_x + 1,
+        panel_top + cut,
+        rail_w,
+        max(1, panel_h - 2 * cut),
+        accent,
+    )
+    _fill_rect(
+        buffer,
+        width,
+        height,
+        panel_x + _scaled(12, scale),
+        panel_top,
+        max(1, _scaled(48, scale)),
+        max(1, _scaled(2, scale)),
+        accent,
+    )
+
+    text_scale = max(1, int(round(2 * scale)))
+    line_pitch = 11 * text_scale
+    inner_pad_x = _scaled(24, scale)
+    text_x = panel_x + inner_pad_x
+    max_text_w = max(1, panel_w - 2 * inner_pad_x)
+    pad_y = _scaled(24, scale)
+    heading_lines = _wrap_text(title, max_text_w, text_scale)
+    body_lines = _wrap_text(body, max_text_w, text_scale)
+    text_bottom = panel_top + panel_h - pad_y
+
+    y = panel_top + pad_y
+    for line in heading_lines:
+        if y + 7 * text_scale > text_bottom:
+            break
+        _draw_text(
+            buffer, width, height, line, text_x, y, text_scale, accent
+        )
+        y += line_pitch
+    y += _scaled(8, scale)
+    for line in body_lines:
+        if y + 7 * text_scale > text_bottom:
+            break
+        _draw_text(
+            buffer, width, height, line, text_x, y, text_scale, sdl["SD_MUTED"]
+        )
+        y += line_pitch
+
+    _draw_rule(buffer, width, height, scale, sdl, 424, sdl["SD_ACCENT2"], 64)
+    _draw_footer_lines(
+        buffer,
+        width,
+        height,
+        scale,
+        sdl,
+        (i18n.translate(locale, "qr.footer.back"),),
+        454,
+    )
     return buffer
 
 
@@ -430,163 +903,180 @@ def _open_devices(lib, controllers, joysticks, opened):
         _open_device(lib, index, controllers, joysticks, opened)
 
 
-def show(matrix, seconds: float | None = None) -> bool:
-    """Show the QR code full screen until a button, key or timeout."""
-    lib = None
-    window = None
-    source = None
-    controllers: list = []
-    joysticks: list = []
-    opened: set[int] = set()
-    old_handlers: dict = {}
-    stop = {"flag": False}
+class Screen:
+    """Owns the SDL2 window, devices and input state for the QR screen."""
 
-    def request_stop(signum, frame):
-        stop["flag"] = True
+    def __init__(self, theme_id: str = "cyberpunk", language: str = "es"):
+        self.theme_id = theme_id
+        self.language = language
+        self.theme = themes.get_theme(theme_id)
+        self.locale = i18n.normalize_locale(language) or i18n.DEFAULT_LOCALE
+        self._lib = None
+        self._window = None
+        self._controllers = []
+        self._joysticks = []
+        self._opened: set[int] = set()
+        self._event = _SDL_Event()
 
-    try:
-        canvas = render_canvas(matrix)
-        width, height = 640, 480
-        lib = _load_lib()
-        flags = SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER
-        if lib.SDL_Init(flags) != 0:
-            return False
-        # Event state must be enabled and devices must be opened for button
-        # events to reach the queue.
-        lib.SDL_JoystickEventState(1)  # SDL_ENABLE
-        lib.SDL_GameControllerEventState(1)  # SDL_ENABLE
-
-        for window_flags in (
-            SDL_WINDOW_FULLSCREEN_DESKTOP,
-            SDL_WINDOW_FULLSCREEN,
-            SDL_WINDOW_SHOWN,
-        ):
-            window = lib.SDL_CreateWindow(
-                b"KNULLI WebDrop",
-                SDL_WINDOWPOS_UNDEFINED,
-                SDL_WINDOWPOS_UNDEFINED,
-                width,
-                height,
-                window_flags,
-            )
-            if window:
-                break
-        if not window:
-            return False
-
-        marker = (ctypes.c_char * len(canvas)).from_buffer(canvas)
-        source = lib.SDL_CreateRGBSurfaceFrom(
-            ctypes.cast(marker, ctypes.c_void_p),
-            width,
-            height,
-            24,
-            width * 3,
-            0x0000FF,
-            0x00FF00,
-            0xFF0000,
-            0,
-        )
-        if not source:
-            return False
-        window_surface = lib.SDL_GetWindowSurface(window)
-        if not window_surface:
-            return False
-        if lib.SDL_UpperBlitScaled(source, None, window_surface, None) != 0:
-            return False
-        if lib.SDL_UpdateWindowSurface(window) != 0:
-            return False
-
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            try:
-                old_handlers[sig] = signal.getsignal(sig)
-                signal.signal(sig, request_stop)
-            except (ValueError, OSError):
-                pass
-
-        _open_devices(lib, controllers, joysticks, opened)
-        wait_timeout = getattr(lib, "SDL_WaitEventTimeout", None)
-        event = _SDL_Event()
-        deadline = time.monotonic() + seconds if seconds is not None else None
-        done = False
-        while not done:
-            if stop["flag"]:
-                break
-            timeout_ms = 100
-            if deadline is not None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
+    def open(self) -> bool:
+        if self._window:
+            return True
+        self.close()
+        try:
+            lib = _load_lib()
+            self._lib = lib
+            flags = SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER
+            if lib.SDL_Init(flags) != 0:
+                self.close()
+                return False
+            # Event state must be enabled and devices must be opened for
+            # button events to reach the queue.
+            lib.SDL_JoystickEventState(1)  # SDL_ENABLE
+            lib.SDL_GameControllerEventState(1)  # SDL_ENABLE
+            window = None
+            for window_flags in (
+                SDL_WINDOW_FULLSCREEN_DESKTOP,
+                SDL_WINDOW_FULLSCREEN,
+                SDL_WINDOW_SHOWN,
+            ):
+                window = lib.SDL_CreateWindow(
+                    TITLE.encode("utf-8"),
+                    SDL_WINDOWPOS_UNDEFINED,
+                    SDL_WINDOWPOS_UNDEFINED,
+                    640,
+                    480,
+                    window_flags,
+                )
+                if window:
                     break
-                timeout_ms = max(1, min(100, int(remaining * 1000)))
-            if wait_timeout is not None:
-                got = wait_timeout(ctypes.byref(event), timeout_ms)
-            else:
-                time.sleep(min(0.05, timeout_ms / 1000))
-                got = lib.SDL_PollEvent(ctypes.byref(event))
-            if not got:
-                continue
-            while got:
+            if not window:
+                self.close()
+                return False
+            self._window = window
+            _open_devices(
+                lib, self._controllers, self._joysticks, self._opened
+            )
+            return True
+        except Exception:
+            self.close()
+            return False
+
+    def present(self, canvas: bytearray) -> bool:
+        lib = self._lib
+        window = self._window
+        if lib is None or not window:
+            return False
+        source = None
+        try:
+            data = canvas if isinstance(canvas, bytearray) else bytearray(canvas)
+            required = 640 * 480 * 3
+            if len(data) < required:
+                data = data + bytearray(required - len(data))
+            elif len(data) > required:
+                data = data[:required]
+            marker = (ctypes.c_char * required).from_buffer(data)
+            source = lib.SDL_CreateRGBSurfaceFrom(
+                ctypes.cast(marker, ctypes.c_void_p),
+                640,
+                480,
+                24,
+                640 * 3,
+                0x0000FF,
+                0x00FF00,
+                0xFF0000,
+                0,
+            )
+            if not source:
+                return False
+            window_surface = lib.SDL_GetWindowSurface(window)
+            if not window_surface:
+                return False
+            if lib.SDL_UpperBlitScaled(source, None, window_surface, None) != 0:
+                return False
+            if lib.SDL_UpdateWindowSurface(window) != 0:
+                return False
+            return True
+        except Exception:
+            return False
+        finally:
+            if source and lib is not None:
+                try:
+                    lib.SDL_FreeSurface(source)
+                except Exception:
+                    pass
+
+    def poll_exit(self) -> bool:
+        lib = self._lib
+        window = self._window
+        if lib is None or not window:
+            return False
+        try:
+            event = self._event
+            while lib.SDL_PollEvent(ctypes.byref(event)):
                 event_type = event.type
                 if event_type == SDL_QUIT:
-                    done = True
-                elif event_type == SDL_KEYDOWN:
+                    return True
+                if event_type == SDL_KEYDOWN:
                     if not event.key.repeat:
-                        done = True
+                        return True
                 elif event_type in (
                     SDL_JOYBUTTONDOWN,
                     SDL_CONTROLLERBUTTONDOWN,
                     SDL_MOUSEBUTTONDOWN,
                 ):
-                    done = True
+                    return True
                 elif event_type == SDL_CONTROLLERDEVICEADDED:
                     _open_device(
                         lib,
                         event.cdevice.which,
-                        controllers,
-                        joysticks,
-                        opened,
+                        self._controllers,
+                        self._joysticks,
+                        self._opened,
                         controller_event=True,
                     )
                 elif event_type == SDL_JOYDEVICEADDED:
                     _open_device(
-                        lib, event.cdevice.which, controllers, joysticks, opened
+                        lib,
+                        event.cdevice.which,
+                        self._controllers,
+                        self._joysticks,
+                        self._opened,
                     )
-                if done:
-                    break
-                got = lib.SDL_PollEvent(ctypes.byref(event))
-        return True
-    except Exception:
-        return False
-    finally:
-        for sig, handler in old_handlers.items():
+            return False
+        except Exception:
+            return True
+
+    def close(self) -> None:
+        lib = self._lib
+        window = self._window
+        controllers = self._controllers
+        joysticks = self._joysticks
+        self._lib = None
+        self._window = None
+        self._controllers = []
+        self._joysticks = []
+        self._opened = set()
+        if lib is None:
+            return
+        for handle in controllers:
             try:
-                signal.signal(sig, handler)
-            except (ValueError, OSError):
-                pass
-        if lib is not None:
-            for handle in controllers:
-                try:
-                    lib.SDL_GameControllerClose(handle)
-                except Exception:
-                    pass
-            for handle in joysticks:
-                try:
-                    lib.SDL_JoystickClose(handle)
-                except Exception:
-                    pass
-            if source:
-                try:
-                    lib.SDL_FreeSurface(source)
-                except Exception:
-                    pass
-            if window:
-                try:
-                    lib.SDL_DestroyWindow(window)
-                except Exception:
-                    pass
-            try:
-                lib.SDL_Quit()
+                lib.SDL_GameControllerClose(handle)
             except Exception:
                 pass
+        for handle in joysticks:
+            try:
+                lib.SDL_JoystickClose(handle)
+            except Exception:
+                pass
+        if window:
+            try:
+                lib.SDL_DestroyWindow(window)
+            except Exception:
+                pass
+        try:
+            lib.SDL_Quit()
+        except Exception:
+            pass
 
 
 def _encode_qr(url: str):
@@ -595,92 +1085,3 @@ def _encode_qr(url: str):
         return qr.encode(url, "M")
     except ValueError:
         return qr.encode(url, "L")
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Show the KNULLI WebDrop address as a QR code on the console screen."
-    )
-    parser.add_argument(
-        "--state-dir",
-        type=Path,
-        default=DEFAULT_STATE_DIR,
-        help="directory that holds the token file",
-    )
-    parser.add_argument(
-        "--port", type=int, default=DEFAULT_PORT, help="port of the web app"
-    )
-    parser.add_argument(
-        "--es-api",
-        default=DEFAULT_ES_API,
-        help="base URL of the EmulationStation HTTP API",
-    )
-    parser.add_argument(
-        "--print-only",
-        action="store_true",
-        help="skip the QR screen and print and post the address",
-    )
-    parser.add_argument(
-        "--png",
-        type=Path,
-        default=None,
-        help="write the QR code as a PNG to this path and print the address",
-    )
-    parser.add_argument(
-        "--seconds",
-        type=float,
-        default=None,
-        help="close the QR screen after this many seconds",
-    )
-    args = parser.parse_args(argv)
-
-    if not 1 <= args.port <= 65535:
-        print("El puerto debe estar entre 1 y 65535.", flush=True)
-        return 1
-
-    try:
-        token = read_token(Path(args.state_dir))
-    except ValueError as exc:
-        print(str(exc), flush=True)
-        return 1
-
-    url = build_url(lan_ip(), args.port, token)
-    lines = [TITLE, url]
-    text = "\n".join(lines)
-
-    if args.png is not None:
-        if qr is None:
-            print(QR_ERROR, flush=True)
-            return 1
-        try:
-            matrix = _encode_qr(url)
-        except ValueError:
-            print(QR_ERROR, flush=True)
-            return 1
-        try:
-            args.png.write_bytes(qr.to_png(matrix))
-        except (OSError, ValueError) as exc:
-            print(f"No se pudo escribir el PNG: {exc}", flush=True)
-            return 1
-        print(text, flush=True)
-        return 0
-
-    if not args.print_only and qr is not None:
-        try:
-            matrix = _encode_qr(url)
-        except ValueError:
-            print(QR_ERROR, flush=True)
-            return 1
-        try:
-            if show(matrix, args.seconds):
-                return 0
-        except Exception:
-            pass
-
-    print(text, flush=True)
-    post_message(args.es_api, text)
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
