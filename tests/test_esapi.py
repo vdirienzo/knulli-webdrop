@@ -123,11 +123,16 @@ class AddGamesTests(EsApiTestCase):
             ET.fromstring(body).findtext("game/path"), "./A & B <1>.sfc"
         )
 
-    def test_add_games_accepts_201_and_204(self):
-        for status in (201, 204):
+    def test_add_games_accepts_200_and_201(self):
+        for status in (200, 201):
             with self.subTest(status=status):
                 self.stub.status = status
                 self.assertTrue(self.es.add_games("snes", ["Game.sfc"]))
+
+    def test_add_games_204_means_not_added(self):
+        # EmulationStation answers 204 when nothing was added or updated.
+        self.stub.status = 204
+        self.assertFalse(self.es.add_games("snes", ["Game.sfc"]))
 
     def test_add_games_false_on_error(self):
         self.stub.status = 500
@@ -151,9 +156,31 @@ class RemoveGamesTests(EsApiTestCase):
         self.assertEqual(game.findtext("path"), "./Game.sfc")
         self.assertIsNone(game.find("name"))
 
-    def test_remove_games_accepts_204(self):
+    def test_remove_games_204_falls_back_to_gamelist_file(self):
+        # EmulationStation answers 204 when it removed nothing, so edit the
+        # gamelist ourselves, exactly as for a 404.
         self.stub.status = 204
-        self.assertTrue(self.es.remove_games("snes", ["Game.sfc"]))
+        gamelist = self.root / "gamelist.xml"
+        gamelist.write_text(GAMELIST_XML, encoding="utf-8")
+        self.assertTrue(
+            self.es.remove_games("snes", ["Game.sfc"], gamelist_path=gamelist)
+        )
+        games = ET.parse(gamelist).getroot().findall("game")
+        self.assertEqual([game.findtext("path") for game in games], ["./Other.sfc"])
+        self.assertEqual([game.findtext("name") for game in games], ["Other"])
+        self.assertIsNone(games[0].find("image"))
+        self.assertEqual(
+            [entry.name for entry in self.root.iterdir()], ["gamelist.xml"]
+        )
+
+    def test_remove_games_204_without_file_is_false(self):
+        self.stub.status = 204
+        self.assertFalse(self.es.remove_games("snes", ["Game.sfc"]))
+        self.assertFalse(
+            self.es.remove_games(
+                "snes", ["Game.sfc"], gamelist_path=self.root / "gamelist.xml"
+            )
+        )
 
     def test_remove_games_404_falls_back_to_gamelist_file(self):
         self.stub.status = 404

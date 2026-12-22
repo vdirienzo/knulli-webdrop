@@ -113,28 +113,37 @@ class EsApi:
 
     @_never_raises
     def add_games(self, system_id, names) -> bool:
-        """Ask EmulationStation to add these games to a system."""
+        """Ask EmulationStation to add these games to a system.
+
+        EmulationStation answers 204 when it added or updated nothing (the
+        system is already loaded and the file is not in its file map, or the
+        extension does not belong to the system), so only 200 and 201 count.
+        """
         status = self._send(
             f"/addgames/{system_id}",
             data=_gamelist_body(names, with_name=True),
             content_type="application/xml",
         )
-        return status in (200, 201, 204)
+        return status in (200, 201)
 
     @_never_raises
     def remove_games(
         self, system_id, names, gamelist_path: Path | None = None
     ) -> bool:
-        """Forget these games, editing the gamelist when EmulationStation cannot."""
+        """Forget these games, editing the gamelist when EmulationStation cannot.
+
+        A 204 means EmulationStation removed nothing, just like a 404, so both
+        fall back to pruning the gamelist file.
+        """
         names = list(names)
         status = self._send(
             f"/removegames/{system_id}",
             data=_gamelist_body(names, with_name=False),
             content_type="application/xml",
         )
-        if status in (200, 204):
+        if status == 200:
             return True
-        if status != 404 or gamelist_path is None:
+        if status not in (204, 404) or gamelist_path is None:
             return False
         return _prune_gamelist(gamelist_path, names)
 
