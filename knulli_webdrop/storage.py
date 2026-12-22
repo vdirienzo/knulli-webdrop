@@ -9,7 +9,6 @@ folder so that a reader never sees a half-written ROM.
 
 import errno
 import os
-import shutil
 import unicodedata
 from pathlib import Path
 from uuid import uuid4
@@ -58,30 +57,24 @@ def free_bytes(path: Path) -> int:
 
 
 def find_existing(directory: Path, name: str) -> str | None:
-    """The entry of `directory` that is `name` on a case-insensitive disk.
+    """The entry of `directory` that is `name` the way exFAT compares names.
 
-    exFAT compares names after simple uppercasing, so compare upcased forms:
-    that is how `ı.png` and `I.png` turn out to be one file on the console.
+    exFAT folds through a one-to-one up-case table, so two names are one file
+    only when their upcased forms are equal and neither upcasing changed the
+    length: `ı.png` and `I.png` match, `Straße.sfc` and `STRASSE.SFC` do not,
+    because `str.upper()` maps `ß` to `SS` and the table does not.
     """
     try:
         entries = os.listdir(directory)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
+    except OSError as error:
+        raise StorageError(500, "No se pudo leer la carpeta.") from error
     wanted = name.upper()
     for entry in entries:
-        if entry.upper() == wanted:
+        if len(entry) == len(name) and entry.upper() == wanted:
             return entry
     return None
-
-
-def _rename_or_copy(source: Path, target: Path) -> None:
-    """Rename `source` over `target`, copying when they are on different filesystems."""
-    try:
-        os.replace(source, target)
-    except OSError as error:
-        if error.errno != errno.EXDEV:
-            raise
-        shutil.move(source, target)
 
 
 class Storage:
@@ -124,8 +117,15 @@ class Storage:
                 # are equal the rename below replaces the file atomically, which
                 # keeps the old ROM if the rename fails.
                 os.remove(target_dir / existing)
-            _rename_or_copy(temp, target)
+            os.replace(temp, target)
         except OSError as error:
+            if error.errno == errno.EXDEV:
+                # A copy to the final name would not be atomic.
+                raise StorageError(
+                    500,
+                    "No se pudo guardar el archivo: "
+                    "la carpeta temporal está en otro disco.",
+                ) from error
             raise StorageError(500, "No se pudo guardar el archivo.") from error
         return target
 
@@ -145,7 +145,7 @@ class Storage:
                     "Ya existe un archivo con ese nombre en el sistema destino.",
                     exists=True,
                 )
-            _rename_or_copy(source, target)
+            os.replace(source, target)
         except OSError as error:
             raise StorageError(500, "No se pudo mover el archivo.") from error
         return target

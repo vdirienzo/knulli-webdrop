@@ -1,7 +1,6 @@
 """Tests for knulli_webdrop.storage: safe disk names, staging and placement."""
 
 import errno
-import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -92,14 +91,25 @@ class FindExistingTests(unittest.TestCase):
         self.assertIsNone(find_existing(self.directory / "missing", "game.sfc"))
 
     def test_find_existing_matches_exfat_upcase(self):
-        # exFAT folds names by simple uppercasing, so a dotless i and an I are
-        # the same file there, and so are "Straße" and "straße".
+        # exFAT folds names through a one-to-one up-case table, so a dotless i
+        # and an I are the same file there, and so are "Straße" and "straße";
+        # "STRASSE" is longer than "Straße", so it is a different file.
         (self.directory / "\u0131.png").write_bytes(b"rom")
         (self.directory / "Stra\u00dfe.sfc").write_bytes(b"rom")
         self.assertEqual(find_existing(self.directory, "I.png"), "\u0131.png")
         self.assertEqual(
             find_existing(self.directory, "stra\u00dfe.sfc"), "Stra\u00dfe.sfc"
         )
+        self.assertIsNone(find_existing(self.directory, "STRASSE.SFC"))
+
+    def test_find_existing_listing_failure_is_500(self):
+        with mock.patch(
+            "knulli_webdrop.storage.os.listdir", side_effect=PermissionError("denied")
+        ):
+            with self.assertRaises(StorageError) as caught:
+                find_existing(self.directory, "Game.sfc")
+        self.assertEqual(caught.exception.status, 500)
+        self.assertEqual(caught.exception.message, "No se pudo leer la carpeta.")
 
 
 class StorageTests(unittest.TestCase):
@@ -200,17 +210,22 @@ class StorageTests(unittest.TestCase):
         self.assertFalse(self.roms.exists())
         self.assertTrue(temp.exists())
 
-    def test_place_falls_back_to_copy_across_filesystems(self):
-        temp = self._staged()
-        cross_device = OSError(errno.EXDEV, "Invalid cross-device link")
+    def test_place_across_filesystems_is_500_and_keeps_existing(self):
+        target_dir = self.roms / "snes"
+        target_dir.mkdir(parents=True)
+        (target_dir / "Game.sfc").write_bytes(b"old")
+        temp = self._staged(b"new")
+        cross_device = OSError(errno.EXDEV, "cross-device")
         with mock.patch("knulli_webdrop.storage.os.replace", side_effect=cross_device):
-            with mock.patch(
-                "knulli_webdrop.storage.shutil.move", wraps=shutil.move
-            ) as fallback:
-                final = self.storage.place(temp, "snes", "Game.sfc")
-        self.assertTrue(fallback.called)
-        self.assertEqual(final.read_bytes(), b"rom bytes")
-        self.assertFalse(temp.exists())
+            with self.assertRaises(StorageError) as caught:
+                self.storage.place(temp, "snes", "Game.sfc", overwrite=True)
+        self.assertEqual(caught.exception.status, 500)
+        self.assertEqual(
+            caught.exception.message,
+            "No se pudo guardar el archivo: la carpeta temporal está en otro disco.",
+        )
+        self.assertEqual((target_dir / "Game.sfc").read_bytes(), b"old")
+        self.assertTrue(temp.exists())
 
     def test_place_write_error_is_500(self):
         temp = self._staged()
@@ -252,6 +267,19 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(caught.exception.extra, {"exists": True})
         self.assertEqual((source_dir / "Game.sfc").read_bytes(), b"rom")
         self.assertEqual((target_dir / "game.sfc").read_bytes(), b"other")
+
+    def test_move_write_error_is_500(self):
+        source_dir = self.roms / "snes"
+        source_dir.mkdir(parents=True)
+        (source_dir / "Game.sfc").write_bytes(b"rom")
+        with mock.patch(
+            "knulli_webdrop.storage.os.replace", side_effect=OSError(errno.EIO, "boom")
+        ):
+            with self.assertRaises(StorageError) as caught:
+                self.storage.move("Game.sfc", "snes", "megadrive")
+        self.assertEqual(caught.exception.status, 500)
+        self.assertEqual(caught.exception.message, "No se pudo mover el archivo.")
+        self.assertEqual((source_dir / "Game.sfc").read_bytes(), b"rom")
 
     def test_cleanup_staging_removes_leftovers(self):
         self._staged(b"one")

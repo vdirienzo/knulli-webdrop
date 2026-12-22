@@ -247,5 +247,14 @@ class DisabledTests(unittest.TestCase):
         self.assertEqual(gamelist.read_text(encoding="utf-8"), GAMELIST_XML)
 
 
+class NeverRaisesTests(unittest.TestCase):
+    def test_never_raises_on_bad_url(self):
+        es = EsApi(base_url="not-a-url")
+        self.assertFalse(es.add_games("snes", ["Game.sfc"]))
+        self.assertFalse(es.remove_games("snes", ["Game.sfc"]))
+        self.assertFalse(es.reload())
+        self.assertFalse(es.message("Subida lista"))
+
+
 if __name__ == "__main__":
     unittest.main()
