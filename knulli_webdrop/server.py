@@ -202,8 +202,15 @@ class WebDropHandler(BaseHTTPRequestHandler):
             self._json(error.status, payload, close=error.close)
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
-        except Exception:
-            # A handler must never raise: turn any surprise into a JSON 500.
+        except Exception as error:
+            # A handler must never raise: log one line, then answer a JSON 500.
+            message = str(error).replace("\r", " ").replace("\n", " ")
+            try:
+                sys.stderr.write(
+                    f"knulli-webdrop: {type(error).__name__}: {message}\n"
+                )
+            except OSError:
+                pass
             self._json(500, {"error": "Error interno del servidor."}, close=True)
 
     def _send(self, status, body=b"", content_type=None, extra_headers=(), csp=False):

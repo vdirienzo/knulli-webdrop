@@ -1,6 +1,8 @@
 """Tests for knulli_webdrop.server: HTTP API, auth, uploads and moves."""
 
+import contextlib
 import http.client
+import io
 import json
 import random
 import socket
@@ -13,6 +15,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 from knulli_webdrop import __version__
 from knulli_webdrop.classify import Classifier
@@ -261,6 +264,23 @@ class ServerTests(unittest.TestCase):
         for system in body["systems"]:
             self.assertIsInstance(system["name"], str)
             self.assertIsInstance(system["extensions"], list)
+
+    def test_unexpected_handler_error_logs_one_line(self):
+        self.start()
+        stderr = io.StringIO()
+        with mock.patch.object(
+            self.server.table, "ids", side_effect=RuntimeError("boom\nsecond line")
+        ):
+            with contextlib.redirect_stderr(stderr):
+                status, headers, body = self.call("GET", "/api/systems")
+        self.assertEqual(status, 500)
+        self.assertEqual(body, {"error": "Error interno del servidor."})
+        self.assert_common_headers(headers)
+        log = stderr.getvalue()
+        self.assertEqual(log.count("\n"), 1, log)
+        lines = log.splitlines()
+        self.assertEqual(len(lines), 1, log)
+        self.assertIn("RuntimeError: boom second line", lines[0])
 
     def test_classify_endpoint(self):
         self.start()
