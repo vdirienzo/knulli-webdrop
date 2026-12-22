@@ -220,10 +220,10 @@ SIGNATURES = (
   - `def parse_7z_list(text: str) -> list[str]`: pure parser for `7zr l -slt` output (used by `inner_names`).
 
 **Rules:**
-- Dispatch on `path.suffix.lower()`: `.zip` → zipfile; `.7z` → `7zr`; anything else → `ArchiveError("No es un archivo comprimido.")`.
+- Dispatch on `kind.lower().lstrip(".")` when `kind` is given, else on `path.suffix.lower()`: `zip` → zipfile; `7z` → `7zr`; anything else → `ArchiveError("No es un archivo comprimido.")`.
 - Shared clean-up for both: drop entries ending in `/`; drop anything whose path contains `__MACOSX/` or starts with `__MACOSX/`; drop base names starting with `._`; drop `.DS_Store`, `Thumbs.db`, `desktop.ini` (case-insensitive); replace `\` with `/` and take the base name; keep the original order; drop duplicates.
 - zip: open with `zipfile.ZipFile(path)`; `zipfile.BadZipFile` or `OSError` → `ArchiveError("El .zip está corrupto.")`. If any entry has `flag_bits & 0x1` → `ArchiveError("El .zip está cifrado.")`. If the archive has more than 5000 file entries → `ArchiveError("El .zip tiene demasiados archivos.")` (check `len(infolist())` right after opening). If no file entry remains after clean-up → `ArchiveError("El .zip está vacío.")`.
-- 7z: binary is `7zr` if `shutil.which("7zr")` else `7z` if `shutil.which("7z")` else `ArchiveError("No se puede inspeccionar .7z en esta consola.")`. Run `subprocess.run([binary, "l", "-slt", "-sccUTF-8", str(path)], cwd="/usr/bin", capture_output=True, timeout=30)`; decode stdout as UTF-8 with `errors="replace"`. `FileNotFoundError`/`subprocess.TimeoutExpired`/non-zero return code → `ArchiveError("El .7z está corrupto o cifrado.")`. Parse with `parse_7z_list`; empty → `ArchiveError("El .7z está vacío.")`.
+- 7z: binary is `7zr` if `shutil.which("7zr")` else `7z` if `shutil.which("7z")` else `ArchiveError("No se puede inspeccionar .7z en esta consola.")`. Run `subprocess.run([binary, "l", "-slt", "-sccUTF-8", str(path)], cwd="/usr/bin", stdin=subprocess.DEVNULL, capture_output=True, timeout=30)`; decode stdout as UTF-8 with `errors="replace"`. `FileNotFoundError`/`subprocess.TimeoutExpired`/non-zero return code → `ArchiveError("El .7z está corrupto o cifrado.")`. Parse with `parse_7z_list`; empty → `ArchiveError("El .7z está vacío.")`.
 - `parse_7z_list(text)`: consider only the lines after the first line that is exactly `----------`; an entry starts at a line beginning `Path = `; it is a folder when its block contains a line `Folder = +` or a line `Attributes = ` whose value starts with `D` (7-Zip 17.05 uses the first, 26.x the second); stop at the next `----------` line.
 
 - [ ] **Step 1: Write the failing tests** in `tests/test_archives.py` (zip fixtures built in a temp dir with `zipfile`):
@@ -389,7 +389,7 @@ Everything is Ok
 - [ ] **Step 1: Write the failing tests** in `tests/test_esapi.py`. Use a `http.server.ThreadingHTTPServer` on `127.0.0.1:0` whose handler records `(method, path, headers, body)` and replies with a status taken from a mutable attribute:
   - `test_add_games_posts_partial_gamelist`: status 200 → True; recorded path `/addgames/snes`; `Content-Type` starts with `application/xml`; body parsed with ElementTree has `game/path == "./Game.sfc"` and `game/name == "Game"`.
   - `test_add_games_escapes_names`: names `["A & B <1>.sfc"]` → body contains `&amp;` and `&lt;` and parses back to the original path.
-  - `test_add_games_accepts_201_and_204`: both True.
+  - `test_add_games_accepts_200_and_201`: both True; `test_add_games_204_means_not_added`: 204 → False.
   - `test_add_games_false_on_error`: status 500 → False.
   - `test_add_games_false_when_server_is_down`: base URL pointing at a closed port → False.
   - `test_remove_games`: status 200 → True and path `/removegames/snes`; body has `path` and no `name`.
@@ -573,7 +573,7 @@ Everything is Ok
 - `tools/KNULLI WebDrop.sh` (`/bin/sh`): starts the service (`/userdata/system/services/knulliwebdrop start >/dev/null 2>&1`), then `exec /usr/bin/python3 /userdata/system/tools/knulli-webdrop/tools/show_url.py`.
 - `tools/show_url.py`: reads the token from `/userdata/system/tools/knulli-webdrop/token`, finds the LAN address with a UDP socket connected to `8.8.8.8:80` (`getsockname()[0]`; fall back to `127.0.0.1`), prints `KNULLI WebDrop\nhttp://<ip>:8080/?token=<token>`, and POSTs the same text to `http://127.0.0.1:1234/messagebox` with `urllib.request` (ignore failures). Arguments `--state-dir`, `--port`, `--es-api` with those defaults.
 - `install.sh` (`#!/usr/bin/env bash`, run on the PC): options `--host` (default `192.168.174.147`), `--user` (default `root`), `--password` (default from `$KNULLI_PASSWORD`, else `linux`), `--port` (default `8080`), `--no-tools`, `--uninstall`, `--dry-run`, `-h|--help`. Uses `ssh`, `rsync`, `setsid` with `SSH_ASKPASS` for the password (same mechanism as the user's `roms-lib.sh`), `StrictHostKeyChecking=no`, `UserKnownHostsFile=/dev/null`. Steps, in order:
-  1. Preflight: check `ssh`, `rsync`, `setsid` exist and the local files exist; fail with `ERROR:` otherwise.
+  1. Preflight: check `ssh`, `rsync`, `setsid` exist (not `rsync` for `--uninstall`) and the local files exist (not for `--uninstall`); fail with `ERROR:` otherwise.
   2. `--dry-run` prints the plan (one `[dry-run]` line per step) and exits 0 without connecting.
   3. Rsync `knulli_webdrop/`, `service/`, `tools/`, `assets/` to `/userdata/system/tools/knulli-webdrop/` with `-r --whole-file --partial --partial-dir=.rsync-partial --no-owner --no-group --no-perms --no-times --omit-dir-times --no-acls --no-xattrs` (the console's `/userdata` is exFAT over FUSE and refuses `chown`), excluding `__pycache__`, `*.pyc`, `staging`, `token`, never `--delete`.
   4. Copy `service/knulliwebdrop` to `/userdata/system/services/knulliwebdrop`, `chmod +x`.
