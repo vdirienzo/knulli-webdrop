@@ -101,6 +101,9 @@ class AddGamesTests(EsApiTestCase):
         self.assertEqual(root.tag, "gameList")
         self.assertEqual(root.findtext("game/path"), "./Game.sfc")
         self.assertEqual(root.findtext("game/name"), "Game")
+        # EmulationStation drops a game whose only metadata is the default name;
+        # a matching sortname keeps the node.
+        self.assertEqual(root.findtext("game/sortname"), "Game")
 
     def test_add_games_lists_every_name(self):
         self.assertTrue(self.es.add_games("snes", ["Game.sfc", "Game.2.sfc"]))
@@ -112,6 +115,9 @@ class AddGamesTests(EsApiTestCase):
         )
         self.assertEqual(
             [game.findtext("name") for game in games], ["Game", "Game.2"]
+        )
+        self.assertEqual(
+            [game.findtext("sortname") for game in games], ["Game", "Game.2"]
         )
 
     def test_add_games_escapes_names(self):
@@ -155,6 +161,19 @@ class RemoveGamesTests(EsApiTestCase):
         game = ET.fromstring(body).find("game")
         self.assertEqual(game.findtext("path"), "./Game.sfc")
         self.assertIsNone(game.find("name"))
+        self.assertIsNone(game.find("sortname"))
+
+    def test_remove_games_200_still_prunes_gamelist_file(self):
+        # EmulationStation removes the game from memory on 200 but does not
+        # rewrite gamelist.xml, so the file must be pruned as well.
+        gamelist = self.root / "gamelist.xml"
+        gamelist.write_text(GAMELIST_XML, encoding="utf-8")
+        self.assertTrue(
+            self.es.remove_games("snes", ["Game.sfc"], gamelist_path=gamelist)
+        )
+        games = ET.parse(gamelist).getroot().findall("game")
+        self.assertEqual([game.findtext("path") for game in games], ["./Other.sfc"])
+        self.assertEqual([game.findtext("name") for game in games], ["Other"])
 
     def test_remove_games_204_falls_back_to_gamelist_file(self):
         # EmulationStation answers 204 when it removed nothing, so edit the
@@ -173,13 +192,22 @@ class RemoveGamesTests(EsApiTestCase):
             [entry.name for entry in self.root.iterdir()], ["gamelist.xml"]
         )
 
-    def test_remove_games_204_without_file_is_false(self):
+    def test_remove_games_204_without_file(self):
+        # A 204 counts as success when a gamelist path is given, even if the
+        # file does not exist (nothing to prune); without a path only 200 does.
         self.stub.status = 204
         self.assertFalse(self.es.remove_games("snes", ["Game.sfc"]))
-        self.assertFalse(
+        self.assertTrue(
             self.es.remove_games(
                 "snes", ["Game.sfc"], gamelist_path=self.root / "gamelist.xml"
             )
+        )
+        self.assertFalse((self.root / "gamelist.xml").exists())
+
+    def test_remove_games_204_without_gamelist_path_is_false(self):
+        self.stub.status = 204
+        self.assertFalse(
+            self.es.remove_games("snes", ["Game.sfc"], gamelist_path=None)
         )
 
     def test_remove_games_404_falls_back_to_gamelist_file(self):

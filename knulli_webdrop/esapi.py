@@ -36,7 +36,12 @@ def _gamelist_body(names, with_name: bool) -> bytes:
         game = ET.SubElement(root, "game")
         ET.SubElement(game, "path").text = f"./{name}"
         if with_name:
-            ET.SubElement(game, "name").text = os.path.splitext(name)[0]
+            base = os.path.splitext(name)[0]
+            ET.SubElement(game, "name").text = base
+            # EmulationStation discards a game whose only metadata is the
+            # default display name; a matching sortname keeps the node while
+            # leaving the display name and the order unchanged.
+            ET.SubElement(game, "sortname").text = base
     return b'<?xml version="1.0"?>\n' + ET.tostring(
         root, encoding="utf-8", xml_declaration=False
     )
@@ -130,22 +135,27 @@ class EsApi:
     def remove_games(
         self, system_id, names, gamelist_path: Path | None = None
     ) -> bool:
-        """Forget these games, editing the gamelist when EmulationStation cannot.
+        """Forget these games, and keep the gamelist file in step.
 
-        A 204 means EmulationStation removed nothing, just like a 404, so both
-        fall back to pruning the gamelist file.
+        EmulationStation removes a game from memory but does not rewrite
+        gamelist.xml, so when `gamelist_path` is given the file is always
+        pruned, whatever the status. Without it only a 200 counts.
         """
         names = list(names)
+        if not self.enabled:
+            return False
         status = self._send(
             f"/removegames/{system_id}",
             data=_gamelist_body(names, with_name=False),
             content_type="application/xml",
         )
-        if status == 200:
-            return True
-        if status not in (204, 404) or gamelist_path is None:
-            return False
-        return _prune_gamelist(gamelist_path, names)
+        if gamelist_path is None:
+            return status == 200
+        try:
+            pruned = _prune_gamelist(gamelist_path, names)
+        except Exception:
+            pruned = False
+        return status in (200, 204) or pruned
 
     @_never_raises
     def reload(self) -> bool:
