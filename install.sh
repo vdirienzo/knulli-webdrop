@@ -243,7 +243,22 @@ do_create_app_dir() {
 do_rsync() {
     init_askpass
     local output status
-    output=$(setsid rsync -a \
+    # /userdata is exFAT through FUSE: ownership, permissions, times, ACLs and
+    # xattrs cannot be set there (chown fails with EPERM), so rsync must not
+    # try. Without --times every file is copied again on a reinstall, which is
+    # fine for this small tree and guarantees that code changes arrive.
+    output=$(setsid rsync -r \
+        --whole-file \
+        --partial \
+        --partial-dir=.rsync-partial \
+        --no-owner \
+        --no-group \
+        --no-perms \
+        --no-times \
+        --omit-dir-times \
+        --no-acls \
+        --no-xattrs \
+        --exclude '.rsync-partial' \
         --exclude '__pycache__' \
         --exclude '*.pyc' \
         --exclude 'staging' \

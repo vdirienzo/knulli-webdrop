@@ -550,9 +550,16 @@ class RemoteInstallTests(unittest.TestCase):
         self.tmpdir.mkdir()
         self.ssh_log = self.tmp / "ssh.log"
         self.curl_log = self.tmp / "curl.log"
+        self.rsync_log = self.tmp / "rsync.log"
         python = sys.executable
         self.write_stub("setsid", '#!/bin/sh\nexec "$@"\n')
-        self.write_stub("rsync", "#!/bin/sh\nexit 0\n")
+        self.write_stub(
+            "rsync",
+            "#!/bin/sh\n"
+            f'for arg in "$@"; do printf "arg:%s\\n" "$arg" >> "{self.rsync_log}"; done\n'
+            f'printf "end\\n" >> "{self.rsync_log}"\n'
+            "exit 0\n",
+        )
         self.write_stub(
             "start-stop-daemon",
             '#!/bin/sh\ncase " $* " in *" --status "*) exit 1 ;; esac\nexit 0\n',
@@ -615,6 +622,55 @@ class RemoteInstallTests(unittest.TestCase):
             ast.literal_eval(line)
             for line in self.curl_log.read_text(encoding="utf-8").splitlines()
         ]
+
+    def rsync_calls(self):
+        if not self.rsync_log.exists():
+            return []
+        calls = []
+        for line in self.rsync_log.read_text(encoding="utf-8").splitlines():
+            if line.startswith("arg:"):
+                calls.append(line[len("arg:"):])
+            elif line == "end":
+                calls.append(None)
+        # Split the flat argument stream into one list per invocation.
+        result = [[]]
+        for item in calls:
+            if item is None:
+                result.append([])
+            else:
+                result[-1].append(item)
+        return [call for call in result if call]
+
+    def test_rsync_does_not_transfer_attributes_that_exfat_rejects(self):
+        self.build_fake_console()
+        result = self.install(STUB_ADDGAMES_EXIT="22")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = self.rsync_calls()
+        self.assertEqual(len(calls), 1, calls)
+        args = calls[0]
+        for flag in ("--no-owner", "--no-group", "--no-perms"):
+            with self.subTest(flag=flag):
+                self.assertIn(flag, args)
+        for pattern in ("__pycache__", "*.pyc", "staging", "token"):
+            with self.subTest(exclude=pattern):
+                self.assertTrue(
+                    any(
+                        args[index] == "--exclude" and args[index + 1] == pattern
+                        for index in range(len(args) - 1)
+                    ),
+                    args,
+                )
+        self.assertNotIn("--delete", args)
+        self.assertNotIn("--delete-excluded", args)
+        # The remote service and the launcher carry an explicit chmod +x.
+        userdata = self.root / "userdata"
+        for installed in (
+            userdata / "system" / "services" / "knulliwebdrop",
+            userdata / "roms" / "tools" / "KNULLI WebDrop.sh",
+        ):
+            with self.subTest(installed=installed.name):
+                self.assertTrue(installed.is_file(), installed)
+                self.assertTrue(installed.stat().st_mode & 0o111, installed)
 
     def test_a_failing_addgames_post_makes_the_installer_fail(self):
         self.build_fake_console()
