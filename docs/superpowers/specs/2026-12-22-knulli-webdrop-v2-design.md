@@ -146,6 +146,12 @@ opcional (apagado por defecto).
    servidor colgado sin forma de cerrarlo**.
 7. En cada tick comprobar liveness del hilo HTTP; si murió inesperadamente, cerrar pantalla, log y
    salida 1 (nunca QR visible sobre servidor muerto).
+8. **Dirección LAN:** el servidor permanece bindeado a `0.0.0.0:8080` aunque no haya red; en cada
+   tick (cada ~2 s) la pantalla recalcula la IP LAN. Si no hay dirección utilizable (solo
+   loopback o enlace caído), muestra una pantalla de estado localizada "Sin conexión Wi-Fi" en
+   lugar de un QR inútil; cuando aparece o cambia la IP (DHCP), repinta el QR con la URL nueva sin
+   cambiar de sesión/PIN. `--print-only`/headless conservan el fallback `127.0.0.1` solo para
+   dev/test.
 
 ### 1.3 Apagado (todos los caminos, `finally` idempotente)
 
@@ -238,12 +244,19 @@ best-effort), excluido de rsync y preservado en reinstalación.
 ### 2.2 API de configuración y ajustes web
 
 - `GET /api/config` → `{schema, port, pin_enabled, language, theme}` (público si PIN apagado;
-  requiere sesión si PIN encendido).
+  requiere sesión si PIN encendido). La pantalla de login no necesita leer ni escribir config:
+  el servidor renderiza el HTML con `config.theme` y el idioma resuelto por `kw_lang`/
+  `Accept-Language`; el selector de idioma pre-login solo escribe la cookie `kw_lang` (pública,
+  no requiere `/api/config`). No hay selector de tema antes del login.
 - `POST /api/config` JSON con subconjunto de `{pin_enabled, language, theme}`; rechaza `port`,
   claves desconocidas y tipos/valores inválidos con `400` y `code`/`params` localizados
   (`invalid_config`, `port_read_only`). Devuelve `{ok:true, config:{...}, restart_required:bool}`.
-  `pin_enabled` aplica en la próxima activación (`restart_required:true`); `language`/`theme`
-  aplican ya a la web y a la próxima activación de la QR. Error de escritura ⇒ 500
+  `pin_enabled` aplica en la próxima activación (`restart_required:true`); `theme` se aplica ya a
+  la web y a la próxima activación de la QR; `language` cambia el idioma de consola/QR (próxima
+  activación) y el fallback de la web para clientes sin cookie/`Accept-Language`, pero **no**
+  cambia `kw_lang` ni repinta el navegador actual. El selector de idioma web (Ajustes o login)
+  solo escribe `kw_lang` y no toca `config.json`; otro navegador sigue su propio
+  cookie/`Accept-Language` y cae a `config.language` si no tiene señal. Error de escritura ⇒ 500
   `config_write_failed` sin cambiar estado en memoria.
 - Protección CSRF/Origin en mutaciones (`POST/PUT/PATCH/DELETE`): sin headers CORS; si hay `Origin`
   debe coincidir con `http://<Host>` (IPv6 entre corchetes); si hay `Sec-Fetch-Site` debe ser
@@ -443,7 +456,11 @@ row.choice = {mode: "auto"|"explicit", system: string|null,
   `previewCache`, nota si el sistema final difiere del preview, `guardado`/`revisar` según
   confidence. `422`: `elige-sistema` con candidatos/error, sin auto; usuario elige y re-sube.
   `409`: `conflicto`, Reemplazar (re-subida `overwrite=1`) u Omitir. `moviendo`/`error-mover` para
-  cambios post-colocación, preservando sistema viejo y target para reintento.
+  cambios post-colocación, preservando sistema viejo y target para reintento. Si `/api/move`
+  devuelve `409` (el nombre ya existe en el sistema destino), la fila pasa a `error-mover` con
+  motivo de conflicto y conserva el sistema viejo; **no se sobrescribe ni se reintenta el mismo
+  destino**: la UI ofrece solo "Elegir otro sistema" (picker disponible) y no muestra
+  "Reintentar movimiento" para ese conflicto. `move` no gana parámetro `overwrite`.
 - `clearRows` preserva filas `subiendo`/`moviendo` y cancela/ignora resultados de `clasificando`
   por token de fila; logout/clear bloqueados o con guarda durante operaciones busy.
 
@@ -676,19 +693,23 @@ SD_ACCENT, SD_ACCENT2, SD_PIN, SD_OK, SD_WARN, SD_DANGER` con los mismos hex que
 ### 7.3 Login PIN, ajustes y estados offline
 
 - **Login solo si PIN activo:** `/api/auth` decide; con PIN off no hay flash de login ni logout.
-  Pantalla de emparejamiento centrada (máx 420px) con marca, selector idioma/tema, título "Conecta
-  con tu consola", input PIN grande único (`type=text inputmode=numeric pattern="[0-9]{6}"
-  autocomplete=one-time-code enterkeyhint=go`, sin `maxlength`), botón "Entrar", hint y error
-  `role=alert`/`aria-invalid`, instrucción "En la consola, abre Tools → KNULLI WebDrop: el PIN de
-  6 cifras aparece debajo del código QR. También puedes escanear el QR." Sin mencionar token.
-  Estados: 403 PIN incorrecto (focus/select), 429 con cooldown `Retry-After`, 400 inválido, red
-  caída (mensaje offline con instrucciones), sesión expirada (aviso persistente + filas
-  conservadas, cola detenida, filas en vuelo a error con reintento), logout solo con PIN on y no
-  busy. Auto-submit a los 6 con guarda/AbortController; no loop.
+  Pantalla de emparejamiento centrada (máx 420px) con marca, selector de idioma (cookie `kw_lang`,
+  sin `/api/config`), título "Conecta con tu consola", input PIN grande único (`type=text
+  inputmode=numeric pattern="[0-9]{6}" autocomplete=one-time-code enterkeyhint=go`, sin
+  `maxlength`), botón "Entrar", hint y error `role=alert`/`aria-invalid`, instrucción "En la
+  consola, abre Tools → KNULLI WebDrop: el PIN de 6 cifras aparece debajo del código QR. También
+  puedes escanear el QR." Sin mencionar token. El tema de la pantalla de login es el de
+  `config.theme` renderizado por el servidor (no hay selector de tema pre-login). Estados: 403 PIN
+  incorrecto (focus/select), 429 con cooldown `Retry-After`, 400 inválido, red caída (mensaje
+  offline con instrucciones), sesión expirada (aviso persistente + filas conservadas, cola
+  detenida, filas en vuelo a error con reintento), logout solo con PIN on y no busy. Auto-submit a
+  los 6 con guarda/AbortController; no loop.
 - **Ajustes (diálogo):** secciones en orden Idioma, Tema, Seguridad, Servidor, Sesión.
-  - Idioma: radio `Español`/`English` (nombres nativos, `lang`), aplica en vivo a la web (cookie
-    `kw_lang`, `html.lang`, re-render de filas/avisos desde descriptores); además selector de
-    "Idioma de consola y QR" que escribe `config.language` (aplica a la QR en próxima activación).
+  - Idioma: radio `Español`/`English` (nombres nativos, `lang`) para **este navegador**: escribe
+    `kw_lang`, aplica en vivo a la web (`html.lang`, re-render de filas/avisos desde descriptores)
+    y no toca `config.json`. Además selector "Idioma de consola y QR" que escribe
+    `config.language` (aplica a la QR en la próxima activación; no cambia `kw_lang` ni repinta
+    este navegador).
   - Tema: grilla de 6 tarjetas con swatch + nombre + check; aplica al instante vía `POST
     /api/config {theme}`; `data-theme` en `<html>`, `meta theme-color`; fallback `cyberpunk`.
   - Seguridad: switch "Pedir PIN al conectar" con confirmación inline (texto de advertencia al
@@ -813,6 +834,14 @@ SD_ACCENT, SD_ACCENT2, SD_PIN, SD_OK, SD_WARN, SD_DANGER` con los mismos hex que
 - Fuente QR compuesta de 10 filas (3 de cabeza + 7 base) con pitch 11 (reemplaza boceto de 8).
 - Sin TTL de PIN dentro de la activación; rate limit 5 fallos/IP/5min y 10 globales por activación.
 - `clearRows` preserva filas `subiendo`/`moviendo`; logout/limpiar con guarda busy.
+- Pre-login: idioma por cookie `kw_lang` (público), tema de login renderizado desde
+  `config.theme` (sin selector de tema pre-login ni acceso a `/api/config`).
+- `POST /api/config {language}` cambia consola/QR (próxima activación) y fallback web, sin tocar
+  `kw_lang`; el idioma de este navegador es solo cookie `kw_lang`.
+- Dirección LAN recalculada cada ~2 s en la pantalla; sin red ⇒ pantalla "Sin conexión Wi-Fi";
+  cambio de IP ⇒ repintar QR con la URL nueva; el servidor sigue bindeado.
+- Conflicto en `/api/move` (409): `error-mover` con motivo y solo "Elegir otro sistema"; sin
+  overwrite ni retry al mismo destino.
 
 ## 10. Queda para quien implemente
 
