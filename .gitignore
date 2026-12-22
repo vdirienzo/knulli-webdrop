@@ -6,3 +6,4 @@ token
 roms/
 state/
 es_systems.local.cfg
+.local/
