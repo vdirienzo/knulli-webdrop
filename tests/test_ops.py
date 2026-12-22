@@ -562,7 +562,34 @@ class RemoteInstallTests(unittest.TestCase):
         )
         self.write_stub(
             "start-stop-daemon",
-            '#!/bin/sh\ncase " $* " in *" --status "*) exit 1 ;; esac\nexit 0\n',
+            "#!/bin/sh\n"
+            'action=""\n'
+            'pidfile=""\n'
+            "while [ $# -gt 0 ]; do\n"
+            "    case $1 in\n"
+            "        --status | --start | --stop) action=$1 ;;\n"
+            "        --pidfile) pidfile=$2; shift ;;\n"
+            "    esac\n"
+            "    shift\n"
+            "done\n"
+            "case $action in\n"
+            "    --status)\n"
+            '        [ -n "$pidfile" ] && [ -f "$pidfile" ]\n'
+            "        exit $?\n"
+            "        ;;\n"
+            "    --start)\n"
+            '        [ -n "$pidfile" ] && printf \'4242\\n\' > "$pidfile"\n'
+            '        mkdir -p "$STUB_ROOT/userdata/system/tools/knulli-webdrop"\n'
+            '        token="$STUB_ROOT/userdata/system/tools/knulli-webdrop/token"\n'
+            '        [ -f "$token" ] || printf \'FAKE-TOKEN\\n\' > "$token"\n'
+            "        exit 0\n"
+            "        ;;\n"
+            "    --stop)\n"
+            '        [ -n "$pidfile" ] && rm -f "$pidfile"\n'
+            "        exit 0\n"
+            "        ;;\n"
+            "esac\n"
+            "exit 0\n",
         )
         for name, body in (
             ("ssh", SSH_STUB),
@@ -596,7 +623,7 @@ class RemoteInstallTests(unittest.TestCase):
             (app / sub).mkdir(parents=True)
         service_text = SERVICE.read_text(encoding="utf-8")
         service_text = service_text.replace("/userdata", str(userdata)).replace(
-            "/var/run", str(self.root / "var")
+            "/var/run", str(self.root / "var" / "run")
         )
         (app / "service" / "knulliwebdrop").write_text(service_text, encoding="utf-8")
         shutil.copy(LAUNCHER, app / "tools" / LAUNCHER.name)
@@ -640,6 +667,54 @@ class RemoteInstallTests(unittest.TestCase):
             else:
                 result[-1].append(item)
         return [call for call in result if call]
+
+    def ssh_calls(self):
+        if not self.ssh_log.exists():
+            return []
+        return [
+            ast.literal_eval(line)
+            for line in self.ssh_log.read_text(encoding="utf-8").splitlines()
+        ]
+
+    def service_commands(self):
+        """The service-script actions the installer asked for over ssh."""
+        actions = []
+        for call in self.ssh_calls():
+            for arg in call:
+                if isinstance(arg, str) and "services/knulliwebdrop " in arg:
+                    actions.append(arg.rsplit(" ", 1)[-1])
+        return actions
+
+    def test_fresh_install_restarts_the_service_and_prints_the_url(self):
+        self.build_fake_console()
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(error_lines(result), [], result.stdout + result.stderr)
+        self.assertIn("http://127.0.0.1:8080/?token=FAKE-TOKEN", result.stdout)
+        self.assertEqual(self.service_commands(), ["restart"])
+        pidfile = self.root / "var" / "run" / "knulliwebdrop.pid"
+        self.assertTrue(pidfile.is_file(), "the service must end up running")
+        calls = self.curl_calls()
+        polls = [args for args in calls if any("%{http_code}" in a for a in args)]
+        self.assertEqual(len(polls), 1, calls)
+        self.assertIn("http://127.0.0.1:8080/", polls[0])
+
+    def test_reinstall_restarts_an_already_running_service(self):
+        userdata = self.build_fake_console()
+        pidfile = self.root / "var" / "run" / "knulliwebdrop.pid"
+        pidfile.write_text("4242\n", encoding="utf-8")
+        token = userdata / "system" / "tools" / "knulli-webdrop" / "token"
+        token.write_text("OLD-TOKEN\n", encoding="utf-8")
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(error_lines(result), [], result.stdout + result.stderr)
+        self.assertIn("http://127.0.0.1:8080/?token=OLD-TOKEN", result.stdout)
+        self.assertEqual(self.service_commands(), ["restart"])
+        self.assertEqual(token.read_text(encoding="utf-8"), "OLD-TOKEN\n")
+        self.assertTrue(pidfile.is_file(), "the restarted service must be running")
+        calls = self.curl_calls()
+        polls = [args for args in calls if any("%{http_code}" in a for a in args)]
+        self.assertEqual(len(polls), 1, calls)
 
     def test_rsync_does_not_transfer_attributes_that_exfat_rejects(self):
         self.build_fake_console()

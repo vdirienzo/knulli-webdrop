@@ -321,8 +321,9 @@ starts.
   the system by hand; `.zip` files are read with the standard library and always
   work.
 - **The installer stops with `ERROR:`.** The line says which step failed: fix
-  the cause and run it again. Running it twice is safe, because it only rewrites
-  its own files and leaves the token, the staging folder and the ROMs alone.
+  the cause and run it again. Running it twice is safe: it only rewrites its
+  own files, restarts the service so the new code is loaded, and leaves the
+  token, the staging folder and the ROMs alone.
 
 ## Credits
 

@@ -125,15 +125,18 @@ REPO_DIR=$(cd "$REPO_DIR" && pwd) || die "cannot resolve the directory of this s
 
 preflight() {
     local tool path line service_port=''
-    for tool in ssh rsync setsid; do
+    for tool in ssh setsid; do
         command -v "$tool" >/dev/null 2>&1 \
             || die "$tool is not installed on this PC, and it is required to reach the console"
     done
     # Uninstall works from the remote files alone: it copies nothing and
-    # prints no URL, so it needs neither the local files nor the port check.
+    # prints no URL, so it needs neither rsync, the local files nor the port
+    # check.
     if [ "$UNINSTALL" = 1 ]; then
         return 0
     fi
+    command -v rsync >/dev/null 2>&1 \
+        || die "rsync is not installed on this PC, and it is required to copy the files"
     for path in knulli_webdrop "service/$SERVICE_NAME" "tools/$LAUNCHER_NAME" \
         tools/show_url.py "assets/$IMAGE_NAME"; do
         [ -e "$REPO_DIR/$path" ] \
@@ -320,8 +323,12 @@ EOF
     run_script "enabling $SERVICE_NAME in system.services" "$script"
 }
 
+# Restart, not start: on a reinstall the app is already running and start
+# would keep the old process, and so the old code, alive. restart stops it
+# first, and stop exits 0 when nothing is running, so this also works on a
+# fresh install.
 do_start_service() {
-    run_command "starting the service" "$SERVICE_PATH start"
+    run_command "restarting the service" "$SERVICE_PATH restart"
 }
 
 # The daemon forks and reports success before the app has bound its port, and
@@ -558,7 +565,7 @@ step "create $APP_DIR on the console" do_create_app_dir
 step "copy knulli_webdrop/, service/, tools/ and assets/ to $APP_DIR" do_rsync
 step "install the user service $SERVICE_PATH" do_install_service
 step "enable $SERVICE_NAME in system.services" do_enable_service
-step "start the service" do_start_service
+step "restart the service (or start it when stopped)" do_start_service
 step "wait for the web app to answer on port $PORT" do_wait_for_server
 if [ "$NO_TOOLS" = 0 ]; then
     step "add the Tools entry in the first existing folder among $TOOLS_FOLDERS" do_tools_entry

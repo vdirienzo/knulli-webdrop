@@ -3,3 +3,6 @@ __pycache__/
 .superpowers/
 staging/
 token
+roms/
+state/
+es_systems.local.cfg
