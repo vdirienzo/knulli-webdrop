@@ -381,13 +381,13 @@ Everything is Ok
 **Rules:**
 - When `enabled` is False every method returns False without touching the network.
 - Requests use `urllib.request.Request` + `urlopen(..., timeout=self.timeout)`. Catch `Exception` (URLError, OSError, HTTPError, timeout) and return False.
-- `add_games`: POST `f"{base}/addgames/{system_id}"`, `Content-Type: application/xml`, body built with ElementTree: root `gameList`, one `game` per name with `path` = `./<name>` and `name` = `<name without its extension>`; XML declaration `<?xml version="1.0"?>`. True for status 200 or 201; 204 ("No game added / updated") is False.
-- `remove_games`: same body shape (only `path`) to `f"{base}/removegames/{system_id}"`. True for 200. On status 204 or 404, when `gamelist_path` is an existing file: remove every `game` element whose `path` text, after stripping a leading `./`, equals one of `names`; write the file atomically (temp file in the same directory + `os.replace`); return True if the file was edited, False otherwise.
+- `add_games`: POST `f"{base}/addgames/{system_id}"`, `Content-Type: application/xml`, body built with ElementTree: root `gameList`, one `game` per name with `path` = `./<name>`, `name` = `<name without its extension>` and `sortname` = the same base name (EmulationStation drops a node whose only metadata is the default name; the `sortname` keeps it and does not change what is shown); XML declaration `<?xml version="1.0"?>`. True for status 200 or 201; 204 ("No game added / updated") is False.
+- `remove_games`: same body shape (only `path`) to `f"{base}/removegames/{system_id}"`. When `gamelist_path` is given, always try the prune below after the request and return True when the status was 200 or 204 or the file was edited (with `gamelist_path=None`, True only for 200). When `gamelist_path` is an existing file: remove every `game` element whose `path` text, after stripping a leading `./`, equals one of `names`; write the file atomically (temp file in the same directory + `os.replace`); return True if the file was edited, False otherwise.
 - `reload`: GET `f"{base}/reloadgames"`; True for 200.
 - `message`: POST `f"{base}/messagebox"`, `Content-Type: text/plain`, body = text encoded UTF-8; True for 200.
 
 - [ ] **Step 1: Write the failing tests** in `tests/test_esapi.py`. Use a `http.server.ThreadingHTTPServer` on `127.0.0.1:0` whose handler records `(method, path, headers, body)` and replies with a status taken from a mutable attribute:
-  - `test_add_games_posts_partial_gamelist`: status 200 → True; recorded path `/addgames/snes`; `Content-Type` starts with `application/xml`; body parsed with ElementTree has `game/path == "./Game.sfc"` and `game/name == "Game"`.
+  - `test_add_games_posts_partial_gamelist`: status 200 → True; recorded path `/addgames/snes`; `Content-Type` starts with `application/xml`; body parsed with ElementTree has `game/path == "./Game.sfc"`, `game/name == "Game"` and `game/sortname == "Game"`.
   - `test_add_games_escapes_names`: names `["A & B <1>.sfc"]` → body contains `&amp;` and `&lt;` and parses back to the original path.
   - `test_add_games_accepts_200_and_201`: both True; `test_add_games_204_means_not_added`: 204 → False.
   - `test_add_games_false_on_error`: status 500 → False.
