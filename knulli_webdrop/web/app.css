@@ -225,6 +225,11 @@ select {
   font: inherit;
 }
 
+select:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .state {
   font-weight: 600;
 }

@@ -5,6 +5,7 @@
 
   const LINKED_EXTENSIONS = new Set(['cue', 'bin', 'img', 'ccd', 'sub', 'gdi', 'raw', 'm3u', 'iso']);
   const ES_DOWN = 'EmulationStation no respondió: el juego aparecerá tras un rescaneo.';
+  const NETWORK_ERROR = 'No se pudo conectar con la consola.';
   const UNITS = ['B', 'KB', 'MB', 'GB', 'TB'];
   const STATE_TEXT = {
     clasificando: 'Clasificando…',
@@ -39,6 +40,8 @@
     rows: [],
     loggedIn: false,
     uploading: false,
+    activeUploads: 0,
+    esEnabled: true,
   };
 
   // Hidden <select> that holds every system; each row clones its "Todos" group.
@@ -134,7 +137,13 @@
   /* ---------- server calls ---------- */
 
   async function api(path, options) {
-    const response = await fetch(path, options);
+    let response;
+    try {
+      response = await fetch(path, options);
+    } catch {
+      // fetch itself rejected: the console is unreachable, not an HTTP error.
+      throw new ApiError(0, NETWORK_ERROR);
+    }
     const data = parseJson(await response.text());
     if (response.status === 401) {
       showLogin();
@@ -151,6 +160,7 @@
       const status = await api('/api/status');
       const data = await api('/api/systems');
       state.systems = data.systems || [];
+      state.esEnabled = status.es_enabled !== false;
       catalog.replaceChildren(makeGroup('Todos', state.systems.map((system) => system.id)));
       ui.free.textContent = `${formatBytes(status.free_bytes)} libres`;
       showApp();
@@ -195,45 +205,70 @@
     }
   }
 
-  async function classify(newRows) {
-    try {
-      const data = await api('/api/classify', jsonPost({ names: newRows.map((row) => row.name) }));
-      const results = (data && data.results) || [];
-      newRows.forEach((row, index) => applyResult(row, results[index]));
-    } catch (error) {
-      newRows.forEach((row) => fail(row, error.message, () => classify([row])));
+  async function classify(rows) {
+    for (const row of rows) {
+      row.state = 'clasificando';
+      renderRow(row);
     }
-    newRows.forEach(renderRow);
+    try {
+      const data = await api('/api/classify', jsonPost({ names: rows.map((row) => row.name) }));
+      const results = (data && data.results) || [];
+      rows.forEach((row, index) => applyResult(row, results[index]));
+    } catch (error) {
+      rows.forEach((row) => fail(row, error.message, () => classify([row])));
+    }
+    rows.forEach(renderRow);
     updateUploadButton();
   }
 
   async function moveRow(row, system) {
+    row.moving = true;
+    row.movingTo = system;
+    renderRow(row);
+    let moved = false;
     try {
       const data = await api('/api/move', jsonPost({ name: row.name, from: row.system, to: system }));
       row.system = data.system || system;
       row.confidence = 'certain';
       row.candidates = [row.system];
       row.reason = `Movido a ${displayName(row.system)}.`;
-      row.warnings = data.es === false ? [ES_DOWN] : [];
+      row.warnings = data.es === false && state.esEnabled ? [ES_DOWN] : [];
       row.note = '';
       if (row.state === 'revisar') row.state = 'guardado';
-      afterPlacement(row);
+      moved = true;
     } catch (error) {
-      // The select goes back to row.system when the row is rendered again.
+      // row.system still holds the old system, so the select goes back to it.
       if (error.status !== 401) row.reason = error.message;
+    } finally {
+      row.moving = false;
+      row.movingTo = '';
     }
     renderRow(row);
+    if (moved) afterPlacement(row);
+    updateUploadButton();
   }
 
   function uploadRow(row, overwrite) {
+    state.activeUploads += 1;
     return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        state.activeUploads -= 1;
+        updateUploadButton();
+        resolve();
+      };
+      const retry = () => uploadRow(row, overwrite);
+      const target = row.auto ? 'auto' : (row.system || 'auto');
       const url = `/api/upload?name=${encodeURIComponent(row.name)}`
-        + `&system=${encodeURIComponent(row.system || 'auto')}`
+        + `&system=${encodeURIComponent(target)}`
         + `&overwrite=${overwrite ? 1 : 0}`;
       const xhr = new XMLHttpRequest();
       row.state = 'subiendo';
       row.progress = 0;
       renderRow(row);
+      updateUploadButton();
       xhr.open('PUT', url);
       xhr.upload.onprogress = (event) => {
         if (event.total > 0) {
@@ -241,23 +276,31 @@
           showProgress(row);
         }
       };
-      xhr.onload = () => finishUpload(row, xhr.status, parseJson(xhr.responseText));
+      xhr.onload = () => finishUpload(row, xhr.status, parseJson(xhr.responseText), retry);
       // A request that fails or is aborted never reaches onload: no row may stay stuck in "subiendo".
       xhr.onloadend = () => {
         if (row.state === 'subiendo') {
-          fail(row, 'No se pudo conectar con la consola.', () => uploadRow(row, false));
+          fail(row, NETWORK_ERROR, retry);
           renderRow(row);
           updateUploadButton();
         }
-        resolve();
+        finish();
       };
-      xhr.send(row.file);
+      try {
+        xhr.send(row.file);
+      } catch {
+        if (row.state === 'subiendo') {
+          fail(row, NETWORK_ERROR, retry);
+          renderRow(row);
+          updateUploadButton();
+        }
+        finish();
+      }
     });
   }
 
-  function finishUpload(row, status, data) {
+  function finishUpload(row, status, data, retry) {
     const body = data || {};
-    const retry = () => uploadRow(row, false);
     if (status === 401) {
       showLogin();
       fail(row, 'No autorizado.', retry);
@@ -280,7 +323,7 @@
   }
 
   async function runQueue() {
-    if (state.uploading) return;
+    if (state.uploading || state.activeUploads > 0) return;
     state.uploading = true;
     updateUploadButton();
     try {
@@ -324,6 +367,8 @@
       progress: 0,
       placed: false,
       userChosen: false,
+      moving: false,
+      movingTo: '',
       tr: document.createElement('tr'),
       select: document.createElement('select'),
       statusCell: makeCell('Estado'),
@@ -351,6 +396,13 @@
     row.reason = result.reason || '';
     row.warnings = result.warnings || [];
     row.confidence = result.confidence || '';
+    if (row.userChosen) {
+      // The user picked a system while the classification was in flight: keep it.
+      row.auto = false;
+      row.state = row.system ? 'listo' : 'elige-sistema';
+      if (row.system) rememberChoice(row, row.system);
+      return;
+    }
     row.system = result.system || '';
     row.auto = Boolean(result.inspect);
     const remembered = rememberedChoice(row.ext);
@@ -369,8 +421,9 @@
     row.confidence = data.confidence || '';
     row.reason = data.reason || '';
     row.candidates = data.candidates || [];
-    row.warnings = data.warnings || [];
-    if (data.es === false) row.warnings.push(ES_DOWN);
+    row.warnings = (data.warnings || []).slice();
+    if (data.es === false && state.esEnabled) row.warnings.push(ES_DOWN);
+    row.note = '';
     row.state = row.confidence === 'ambiguous' ? 'revisar' : 'guardado';
     afterPlacement(row);
   }
@@ -389,12 +442,25 @@
       && baseName(other.name) === base);
   }
 
+  function isBusy(row) {
+    return row.state === 'subiendo' || row.state === 'clasificando' || row.moving;
+  }
+
+  function isWaiting(row) {
+    return row.state === 'elige-sistema' || (row.state === 'listo' && row.auto);
+  }
+
+  function followsChange(row) {
+    if (isBusy(row)) return false;
+    return row.state !== 'conflicto' && row.state !== 'error' && row.state !== 'omitido';
+  }
+
   function afterPlacement(row) {
     for (const other of linkedRows(row)) {
-      if (other.state === 'subiendo') continue;
+      if (isBusy(other)) continue;
       if (other.placed) {
         other.note = other.system === row.system ? '' : `Su compañero está en ${displayName(row.system)}.`;
-      } else if (!other.system) {
+      } else if (isWaiting(other) && !other.system) {
         other.system = row.system;
         other.auto = false;
         other.state = 'listo';
@@ -405,6 +471,11 @@
   }
 
   function onSystemPicked(row) {
+    if (isBusy(row)) {
+      // The select is disabled while busy; ignore a stray change and show the real value.
+      row.select.value = row.auto ? 'auto' : row.system;
+      return;
+    }
     const chosen = row.select.value;
     if (!chosen) {
       renderSelect(row);
@@ -412,7 +483,7 @@
     }
     changeSystem(row, chosen, true);
     for (const other of linkedRows(row)) {
-      if (!other.userChosen && other.state !== 'subiendo') changeSystem(other, chosen, false);
+      if (!other.userChosen && followsChange(other)) changeSystem(other, chosen, false);
     }
   }
 
@@ -477,7 +548,8 @@
     if (row.auto) row.select.appendChild(makeOption('auto', 'Se decide al subir'));
     if (row.candidates.length > 0) row.select.appendChild(makeGroup('Sugeridos', row.candidates));
     row.select.appendChild(catalog.firstChild.cloneNode(true));
-    row.select.value = row.auto ? 'auto' : row.system;
+    row.select.value = row.moving ? row.movingTo : (row.auto ? 'auto' : row.system);
+    row.select.disabled = isBusy(row);
   }
 
   function renderStatus(row) {
@@ -501,6 +573,7 @@
 
   // Upload progress only touches the two nodes that change, so the bar never flickers.
   function showProgress(row) {
+    if (!row.bar || !row.stateLine) return;
     const percent = Math.round(row.progress * 100);
     row.bar.value = percent;
     row.stateLine.textContent = `${STATE_TEXT.subiendo}… ${percent} %`;
@@ -526,7 +599,9 @@
   }
 
   function updateUploadButton() {
-    ui.upload.disabled = state.uploading || !state.rows.some((row) => row.state === 'listo');
+    ui.upload.disabled = state.uploading
+      || state.activeUploads > 0
+      || !state.rows.some((row) => row.state === 'listo');
   }
 
   /* ---------- session and page state ---------- */
