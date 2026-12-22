@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KNULLI WebDrop</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header>
+  <h1>KNULLI <span>WebDrop</span></h1>
+  <div class="meta">
+    <span id="free"></span>
+    <button id="refresh" type="button">Actualizar lista</button>
+    <button id="logout" type="button" hidden>Salir</button>
+  </div>
+</header>
+<form id="login" hidden>
+  <h2>Acceso</h2>
+  <label for="token">Escribe el token que muestra la consola en Tools → KNULLI WebDrop.</label>
+  <input id="token" type="password" autocomplete="current-password" required>
+  <button type="submit">Entrar</button>
+  <p id="loginStatus" role="status"></p>
+</form>
+<main id="app" hidden>
+  <div id="drop" tabindex="0" role="button" aria-label="Zona para arrastrar archivos">
+    <strong>Arrastra aquí tus ROMs o pulsa para elegirlas</strong>
+    <span>Cada archivo se coloca solo en su sistema. Siempre puedes cambiarlo.</span>
+    <input id="picker" type="file" multiple hidden>
+  </div>
+  <div class="actions">
+    <button id="upload" type="button" disabled>Subir</button>
+    <button id="clear" type="button">Limpiar</button>
+  </div>
+  <table>
+    <thead><tr><th>Archivo</th><th>Tamaño</th><th>Sistema</th><th>Estado</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

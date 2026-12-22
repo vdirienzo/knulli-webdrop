@@ -1,0 +1,317 @@
+/* KNULLI WebDrop: dark theme, usable on a phone, no external resources. */
+
+:root {
+  color-scheme: dark;
+  --bg: #12151c;
+  --panel: #1b202b;
+  --line: #2c3342;
+  --text: #e9ecf3;
+  --muted: #9aa4b8;
+  --accent: #ff8a3c;
+  --ok: #4ade80;
+  --warn: #fbbf24;
+  --bad: #f87171;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* Keep the hidden attribute working on elements that set their own display. */
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  padding: 16px;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+}
+
+h1 {
+  margin: 0;
+  font-size: 1.3rem;
+  letter-spacing: 0.02em;
+}
+
+h1 span {
+  color: var(--accent);
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+#free {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+#notice {
+  display: block;
+  min-height: 1.45em;
+  margin-bottom: 12px;
+  color: var(--muted);
+}
+
+#notice[data-kind="ok"] {
+  color: var(--ok);
+}
+
+#notice[data-kind="bad"] {
+  color: var(--bad);
+}
+
+button {
+  min-height: 40px;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+button:hover {
+  border-color: var(--accent);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+#drop:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+#login {
+  max-width: 420px;
+  margin: 24px auto;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+}
+
+#login h2 {
+  margin: 0 0 8px;
+  font-size: 1.1rem;
+}
+
+#login label {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--muted);
+}
+
+#login input {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+#login button {
+  margin-top: 12px;
+}
+
+#loginStatus {
+  min-height: 1.45em;
+  margin: 8px 0 0;
+  color: var(--bad);
+}
+
+#drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 28px 16px;
+  border: 2px dashed var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  text-align: center;
+  cursor: pointer;
+}
+
+#drop span {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+#drop.dragging {
+  border-color: var(--accent);
+  border-style: solid;
+  background: #33221a;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.actions button {
+  flex: 1 1 auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+th {
+  color: var(--muted);
+  font-size: 0.8rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+td:first-child {
+  min-width: 12rem;
+  overflow-wrap: break-word;
+}
+
+th:nth-child(2),
+td:nth-child(2) {
+  white-space: nowrap;
+}
+
+th:nth-child(3),
+td:nth-child(3) {
+  width: 14rem;
+}
+
+select {
+  width: 100%;
+  min-height: 40px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+}
+
+.state {
+  font-weight: 600;
+}
+
+.reason,
+.note {
+  color: var(--muted);
+}
+
+.note {
+  font-style: italic;
+}
+
+.warning {
+  color: var(--warn);
+}
+
+tr[data-state="guardado"] .state {
+  color: var(--ok);
+}
+
+tr[data-state="revisar"] .state,
+tr[data-state="conflicto"] .state {
+  color: var(--warn);
+}
+
+tr[data-state="error"] .state {
+  color: var(--bad);
+}
+
+progress {
+  width: 100%;
+  height: 12px;
+  margin: 6px 0;
+  accent-color: var(--accent);
+}
+
+td button {
+  margin: 6px 6px 0 0;
+}
+
+/* On a phone each file becomes a card: label above the value. */
+@media (max-width: 640px) {
+  body {
+    padding: 12px;
+  }
+
+  thead {
+    display: none;
+  }
+
+  table,
+  tbody,
+  tr,
+  td {
+    display: block;
+    width: 100%;
+  }
+
+  tr {
+    margin-bottom: 12px;
+    padding: 4px 0;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--panel);
+  }
+
+  td {
+    padding: 6px 12px;
+    border-bottom: none;
+  }
+
+  td:first-child {
+    min-width: 0;
+  }
+
+  th:nth-child(3),
+  td:nth-child(3) {
+    width: 100%;
+  }
+
+  td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--muted);
+    font-size: 0.75rem;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+}
