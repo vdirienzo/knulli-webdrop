@@ -86,10 +86,14 @@ _FONT = {
     "'": ("00100", "00100", "01000", "00000", "00000", "00000", "00000"),
 }
 
-# Composed Spanish glyphs: 3 head rows (accent A, accent B, blank) plus the
+# Composed Latin glyphs: 3 head rows (accent A, accent B, blank) plus the
 # 7 base rows.  Their base rows line up with the ASCII baseline; the head
-# extends three glyph rows above it.
+# extends three glyph rows above it.  Ç adds one tail row below the baseline.
 _ACCENT_HEAD = ("00110", "01100", "00000")
+_GRAVE_HEAD = ("01100", "00110", "00000")
+_CIRCUMFLEX_HEAD = ("00100", "01010", "00000")
+_DIAERESIS_HEAD = ("00000", "01010", "00000")
+_TILDE_HEAD = ("01101", "10010", "00000")
 for _char, _base in (
     ("Á", "A"),
     ("É", "E"),
@@ -98,8 +102,38 @@ for _char, _base in (
     ("Ú", "U"),
 ):
     _FONT[_char] = _ACCENT_HEAD + _FONT[_base]
-_FONT["Ü"] = ("00000", "01010", "00000") + _FONT["U"]
-_FONT["Ñ"] = ("01101", "10010", "00000") + _FONT["N"]
+for _char, _base in (
+    ("À", "A"),
+    ("È", "E"),
+    ("Ì", "I"),
+    ("Ò", "O"),
+    ("Ù", "U"),
+):
+    _FONT[_char] = _GRAVE_HEAD + _FONT[_base]
+for _char, _base in (
+    ("Â", "A"),
+    ("Ê", "E"),
+    ("Î", "I"),
+    ("Ô", "O"),
+    ("Û", "U"),
+):
+    _FONT[_char] = _CIRCUMFLEX_HEAD + _FONT[_base]
+for _char, _base in (
+    ("Ä", "A"),
+    ("Ë", "E"),
+    ("Ï", "I"),
+    ("Ö", "O"),
+    ("Ü", "U"),
+):
+    _FONT[_char] = _DIAERESIS_HEAD + _FONT[_base]
+for _char, _base in (
+    ("Ã", "A"),
+    ("Ñ", "N"),
+    ("Õ", "O"),
+):
+    _FONT[_char] = _TILDE_HEAD + _FONT[_base]
+_FONT["Ç"] = _FONT["C"] + ("00110",)
+_GLYPH_HEAD = {"Ç": 0}
 _FONT["¿"] = ("00100", "00000", "00100", "01000", "10000", "10001", "01110")
 _FONT["¡"] = ("00100", "00000", "00100", "00100", "00100", "00100", "00100")
 FONT = _FONT
@@ -200,7 +234,7 @@ def _draw_text(buffer, width, height, text, x, y, scale, color):
     cursor = x
     for char in upper:
         glyph = _FONT[char]
-        head = len(glyph) - 7
+        head = _GLYPH_HEAD.get(char, len(glyph) - 7)
         for gy, row in enumerate(glyph):
             draw_y = y + (gy - head) * scale
             for gx, bit in enumerate(row):

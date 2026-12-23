@@ -35,7 +35,7 @@
 
   const encoder = new TextEncoder();
   const EMPTY_FILES_BYTES = encoder.encode(JSON.stringify({ files: [] })).length;
-  const CATALOG = (window.KW_I18N && typeof window.KW_I18N === 'object') ? window.KW_I18N : { es: {}, en: {} };
+  const CATALOG = (window.KW_I18N && typeof window.KW_I18N === 'object') ? window.KW_I18N : { es: {}, en: {}, fr: {}, it: {}, de: {}, 'pt-BR': {} };
 
   const $ = (id) => document.getElementById(id);
 
@@ -214,15 +214,21 @@
 
   function normalizeLocale(tag) {
     if (typeof tag !== 'string') return null;
-    const value = tag.trim().toLowerCase().replace('_', '-');
-    if (value === 'es' || value.startsWith('es-')) return 'es';
-    if (value === 'en' || value.startsWith('en-')) return 'en';
+    const value = tag.trim().toLowerCase().replace(/_/g, '-');
+    if (!value) return null;
+    if (value === 'pt' || value.startsWith('pt-')) return 'pt-BR';
+    for (const locale of ['es', 'en', 'fr', 'it', 'de']) {
+      if (value === locale || value.startsWith(locale + '-')) return locale;
+    }
     return null;
   }
 
   function hasKey(key) {
-    return Boolean(key) && (Object.prototype.hasOwnProperty.call(CATALOG.es || {}, key)
-      || Object.prototype.hasOwnProperty.call(CATALOG.en || {}, key));
+    if (!key) return false;
+    for (const catalog of Object.values(CATALOG)) {
+      if (catalog && Object.prototype.hasOwnProperty.call(catalog, key)) return true;
+    }
+    return false;
   }
 
   function listFormat(items) {
@@ -231,7 +237,10 @@
     try {
       return new Intl.ListFormat(state.locale, { style: 'long', type: 'conjunction' }).format(values);
     } catch (error) {
-      const conjunction = state.locale === 'en' ? ' and ' : ' y ';
+      const conjunctions = {
+        es: ' y ', en: ' and ', fr: ' et ', it: ' e ', de: ' und ', 'pt-BR': ' e ',
+      };
+      const conjunction = conjunctions[state.locale] || ' and ';
       return values.length === 1
         ? values[0]
         : values.slice(0, -1).join(', ') + conjunction + values[values.length - 1];

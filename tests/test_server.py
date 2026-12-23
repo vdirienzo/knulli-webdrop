@@ -367,8 +367,20 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(headers.get("Content-Language"), "en")
             render.assert_called_with("en", theme="cyberpunk")
 
+            # Supported new locales and pt alias resolve and set the cookie.
+            status, headers, body = self.call(
+                "GET", "/?lang=fr", headers={"Accept-Language": "en"}
+            )
+            self.assertEqual(cookie_header(headers, "kw_lang"), "kw_lang=fr")
+            render.assert_called_with("fr", theme="cyberpunk")
+            status, headers, body = self.call(
+                "GET", "/?lang=pt", headers={"Accept-Language": "en"}
+            )
+            self.assertEqual(cookie_header(headers, "kw_lang"), "kw_lang=pt-BR")
+            render.assert_called_with("pt-BR", theme="cyberpunk")
+
             # Invalid lang query is ignored and does not set a cookie.
-            status, headers, body = self.call("GET", "/?lang=fr")
+            status, headers, body = self.call("GET", "/?lang=ja")
             self.assertIsNone(cookie_header(headers, "kw_lang"))
             self.assertEqual(headers.get("Content-Language"), "en")
 
@@ -843,7 +855,7 @@ class ServerTests(unittest.TestCase):
             ({"schema": 1}, "server.invalid_config", "Ajuste no válido."),
             ({"pin_enabled": "yes"}, "server.invalid_config", "Ajuste no válido."),
             ({"pin_enabled": 1}, "server.invalid_config", "Ajuste no válido."),
-            ({"language": "fr"}, "server.invalid_config", "Ajuste no válido."),
+            ({"language": "ja"}, "server.invalid_config", "Ajuste no válido."),
             ({"language": 1}, "server.invalid_config", "Ajuste no válido."),
             ({"theme": "bogus"}, "server.invalid_config", "Ajuste no válido."),
             ({"theme": None}, "server.invalid_config", "Ajuste no válido."),

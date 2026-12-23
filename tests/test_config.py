@@ -127,11 +127,22 @@ class ValidateConfigTests(unittest.TestCase):
 
     def test_unknown_language_falls_back_with_warning(self):
         with self.assertLogs("knulli_webdrop.config", level="WARNING"):
-            config = validate_config({"language": "fr"})
+            config = validate_config({"language": "ja"})
         self.assertEqual(config.language, "es")
         with self.assertLogs("knulli_webdrop.config", level="WARNING"):
             config = validate_config({"language": 12})
         self.assertEqual(config.language, "es")
+
+    def test_supported_languages_and_aliases(self):
+        for language in ("es", "en", "fr", "it", "de", "pt-BR"):
+            with self.subTest(language=language):
+                self.assertEqual(
+                    validate_config({"language": language}, strict=True).language,
+                    language,
+                )
+        self.assertEqual(validate_config({"language": "pt"}).language, "pt-BR")
+        self.assertEqual(validate_config({"language": "pt-PT"}).language, "pt-BR")
+        self.assertEqual(validate_config({"language": "fr-CA"}).language, "fr")
 
     def test_unknown_theme_falls_back_with_warning(self):
         with self.assertLogs("knulli_webdrop.config", level="WARNING"):
@@ -143,7 +154,7 @@ class ValidateConfigTests(unittest.TestCase):
 
     def test_strict_rejects_unknown_language_and_theme(self):
         with self.assertRaises(ConfigError):
-            validate_config({"language": "fr"}, strict=True)
+            validate_config({"language": "ja"}, strict=True)
         with self.assertRaises(ConfigError):
             validate_config({"language": 12}, strict=True)
         with self.assertRaises(ConfigError):
@@ -228,7 +239,7 @@ class LoadConfigTests(unittest.TestCase):
             state_dir,
             {
                 "port": 9090,
-                "language": "fr",
+                "language": "ja",
                 "theme": "neon",
                 "future": True,
             },
@@ -373,7 +384,7 @@ class UpdateConfigTests(unittest.TestCase):
         path = _write_config(state_dir, asdict(Config()))
         before = path.read_text(encoding="utf-8")
         for changes in (
-            {"language": "fr"},
+            {"language": "ja"},
             {"theme": "neon"},
             {"pin_enabled": "yes"},
             {"language": None},

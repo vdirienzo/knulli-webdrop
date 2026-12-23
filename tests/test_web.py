@@ -1004,6 +1004,14 @@ class WebAssetTests(unittest.TestCase):
                     self.assertIn(label, body)
                 for label in forbidden:
                     self.assertNotIn(label, body)
+        for locale in i18n.SUPPORTED:
+            with self.subTest(locale=locale):
+                body = i18n.render_index(locale, "cyberpunk").decode("utf-8")
+                self.assertIn(f'<html lang="{locale}" data-theme="cyberpunk">', body)
+                self.assertNotIn("{{", body)
+                self.assertIn(i18n.translate(locale, "ui.brand"), body)
+                for language in i18n.SUPPORTED:
+                    self.assertIn(i18n.translate(locale, f"ui.language.{language}"), body)
 
     def test_data_i18n_keys_exist_in_both_catalogs(self):
         html = INDEX.read_text(encoding="utf-8")
@@ -1256,6 +1264,7 @@ class WebChromeTests(unittest.TestCase):
                 self.assertIn("[0-9]{6}", info["pattern"])
                 self.assertIn("pin-error", info["ariaDescribedby"])
                 self.assertEqual(info["themeChooserOnAuth"], 0)
+                self.assertEqual(info["langButtons"], 6)
                 self.assertTrue(info["focused"])
                 self.assertIn("Conecta", info["title"])
                 # Language switch pre-auth only writes kw_lang, not config.json.
@@ -1269,6 +1278,21 @@ class WebChromeTests(unittest.TestCase):
                 )
                 self.assertIn("kw_lang=en", cdp.evaluate("document.cookie"))
                 self.assertEqual(state.config_posts, [])
+                for locale in ("fr", "it", "de", "pt-BR"):
+                    cdp.evaluate(
+                        f"document.querySelector('[data-lang-choice=\"{locale}\"]').click(); true"
+                    )
+                    cdp.wait_js(f"document.documentElement.lang === '{locale}'")
+                    self.assertEqual(
+                        cdp.evaluate("document.querySelector('.auth-title').textContent"),
+                        i18n.translate(locale, "ui.login.title"),
+                    )
+                    self.assertIn(f"kw_lang={locale}", cdp.evaluate("document.cookie"))
+                    self.assertEqual(state.config_posts, [])
+                cdp.evaluate(
+                    "document.querySelector('[data-lang-choice=\"en\"]').click(); true"
+                )
+                cdp.wait_js("document.documentElement.lang === 'en'")
                 # Sanitizes spaces, hyphens and preserves a leading zero, then auto-submits.
                 cdp.evaluate(
                     """(() => {
@@ -1991,8 +2015,8 @@ class WebChromeTests(unittest.TestCase):
                 )
                 self.assertEqual(initial["heading"], "Ajustes")
                 self.assertEqual(initial["themeChoices"], 6)
-                self.assertEqual(initial["browserChoices"], 2)
-                self.assertEqual(initial["consoleChoices"], 2)
+                self.assertEqual(initial["browserChoices"], 6)
+                self.assertEqual(initial["consoleChoices"], 6)
                 self.assertEqual(initial["portInputs"], 0)
                 self.assertEqual(initial["port"], "8080")
                 self.assertIn("2.0.0", initial["version"])
@@ -2029,7 +2053,7 @@ class WebChromeTests(unittest.TestCase):
                 )
                 cdp.wait_js("document.documentElement.dataset.theme === 'matrix'")
                 cdp.wait_js(
-                    "document.getElementById('meta-theme-color').content.toLowerCase() === '#000a05'"
+                    "document.getElementById('meta-theme-color').content.toLowerCase() === '#000804'"
                 )
                 self.assertEqual(state.config_posts[-1], {"theme": "matrix"})
                 self.assertEqual(state.config["theme"], "matrix")
@@ -2107,7 +2131,7 @@ class WebChromeTests(unittest.TestCase):
                 self.assertIn("Sin conexión con la consola", offline["title"])
                 self.assertIn("Tools → KNULLI WebDrop", offline["body"])
                 self.assertEqual(offline["retry"], "Reintentar")
-                self.assertEqual(offline["langButtons"], 2)
+                self.assertEqual(offline["langButtons"], 6)
                 self.assertIn("Cyberpunk", offline["themeButton"])
                 # Offline keeps language/theme controls available.
                 cdp.evaluate("document.querySelector('#offline-view [data-lang-choice=\"en\"]').click(); true")

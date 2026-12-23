@@ -1,4 +1,4 @@
-"""Spanish and English catalogs, locale negotiation and template helpers.
+"""Spanish, English, French, Italian, German and Brazilian Portuguese catalogs.
 
 The catalogs are flat semantic keys with named ``{placeholders}``.  Messages
 that depend on a count are two-form plural mappings ``{"one": ..., "other": ...}``.
@@ -14,9 +14,21 @@ from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
 
-SUPPORTED = ("es", "en")
+from .locales import de as _de
+from .locales import fr as _fr
+from .locales import it as _it
+from .locales import pt_br as _pt_br
+
+SUPPORTED = ("es", "en", "fr", "it", "de", "pt-BR")
 DEFAULT_LOCALE = "es"
-NATIVE_NAMES = {"es": "Español", "en": "English"}
+NATIVE_NAMES = {
+    "es": "Español",
+    "en": "English",
+    "fr": "Français",
+    "it": "Italiano",
+    "de": "Deutsch",
+    "pt-BR": "Português (Brasil)",
+}
 
 _PLACEHOLDER = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)\}")
 _TEMPLATE = re.compile(r"\{\{([A-Za-z0-9_.-]+)\}\}")
@@ -208,6 +220,10 @@ _ES = {
     "ui.language.label": "Idioma",
     "ui.language.es": "Español",
     "ui.language.en": "English",
+    "ui.language.fr": "Français",
+    "ui.language.it": "Italiano",
+    "ui.language.de": "Deutsch",
+    "ui.language.pt-BR": "Português (Brasil)",
     "ui.theme.label": "Tema",
     "ui.theme.button": "Tema: {name}",
 
@@ -907,6 +923,10 @@ _EN = {
     "ui.language.label": "Language",
     "ui.language.es": "Español",
     "ui.language.en": "English",
+    "ui.language.fr": "Français",
+    "ui.language.it": "Italiano",
+    "ui.language.de": "Deutsch",
+    "ui.language.pt-BR": "Português (Brasil)",
     "ui.theme.label": "Theme",
     "ui.theme.button": "Theme: {name}",
 
@@ -1419,19 +1439,26 @@ CATALOGS = MappingProxyType(
     {
         "es": MappingProxyType(_ES),
         "en": MappingProxyType(_EN),
+        "fr": MappingProxyType(_fr.CATALOG),
+        "it": MappingProxyType(_it.CATALOG),
+        "de": MappingProxyType(_de.CATALOG),
+        "pt-BR": MappingProxyType(_pt_br.CATALOG),
     }
 )
 
 
 def normalize_locale(tag: object) -> str | None:
-    """Return ``"es"`` or ``"en"`` for a supported tag or prefix, else ``None``."""
+    """Return a supported locale code for a tag or prefix, else ``None``."""
     if not isinstance(tag, str):
         return None
     value = tag.strip().lower().replace("_", "-")
     if not value:
         return None
+    if value == "pt" or value.startswith("pt-"):
+        return "pt-BR"
     for locale in SUPPORTED:
-        if value == locale or value.startswith(locale + "-"):
+        lowered = locale.lower()
+        if value == lowered or value.startswith(lowered + "-"):
             return locale
     return None
 

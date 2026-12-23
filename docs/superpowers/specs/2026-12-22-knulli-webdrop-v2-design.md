@@ -14,7 +14,7 @@ la pantalla está abierta el móvil puede escanear el QR (y, si se activa el PIN
 ROMs; al cerrarla se apaga el servidor, se liberan los recursos y no queda ningún proceso de la app.
 La interfaz web se rediseña mobile-first para iPhone y Android, con estética cyberpunk neón y temas
 de color tomados de `roms-dashboard`, selector de sistemas buscable (sin `<select>` gigante),
-clasificación de ZIP con preview orientativo, i18n castellano/inglés en web y pantalla QR, y PIN
+clasificación de ZIP con preview orientativo, i18n castellano/inglés/francés/italiano/alemán/portugués de Brasil en web y pantalla QR, y PIN
 opcional (apagado por defecto).
 
 ## Decisiones del usuario que fijan el alcance
@@ -52,8 +52,8 @@ opcional (apagado por defecto).
 - Web mobile-first "La bahía neón" con 6 temas, picker de sistemas accesible, estados de fila
   explícitos, ajustes de idioma/tema/PIN, estado offline claro.
 - Pantalla QR 640×480 con temas, idioma configurable, PIN grande cuando corresponde, tarjeta QR
-  siempre negra sobre blanca, glifos acentuados y layout probado en ES/EN con/sin PIN.
-- i18n ES/EN en QR + web + mensajes del servidor mostrados en web, con catálogo único, negociación
+  siempre negra sobre blanca, glifos acentuados y layout probado en ES/EN/FR/IT/DE/PT-BR con/sin PIN.
+- i18n ES/EN/FR/IT/DE/PT-BR en QR + web + mensajes del servidor mostrados en web, con catálogo único, negociación
   de idioma y cambio en vivo sin perder filas.
 - Suite de tests en dev (Python 3.14 + Node + Chrome, 0 skips) y consola (Python 3.12.8, skips
   documentados) + verificación física en consola y teléfonos.
@@ -227,7 +227,7 @@ best-effort), excluido de rsync y preservado en reinstalación.
 - `port` int estricto (no bool/str) default 8080; rango 1024–65535; prohibido 1234 (API ES); no
   editable por API/UI. `--port 0` solo por CLI para tests; nunca se guarda.
 - `pin_enabled` bool estricto default false.
-- `language` `"es"|"en"` default `"es"`; valor desconocido ⇒ default + warning de log (no romper
+- `language` `"es"|"en"|"fr"|"it"|"de"|"pt-BR"` default `"es"` (se normalizan alias como `pt`/`pt-PT` a `pt-BR`); valor desconocido ⇒ default + warning de log (no romper
   consola).
 - `theme` id del registro de temas (default `"cyberpunk"`); desconocido ⇒ default + warning.
 - Claves desconocidas se ignoran al leer y se preservan al escribir. Sin secretos.
@@ -468,7 +468,7 @@ row.choice = {mode: "auto"|"explicit", system: string|null,
 
 ### 5.1 Catálogo y negociación
 
-- `knulli_webdrop/i18n.py`: `SUPPORTED=("es","en")`, `DEFAULT_LOCALE="es"`, catálogos dict
+- `knulli_webdrop/i18n.py`: `SUPPORTED=("es","en","fr","it","de","pt-BR")`, `DEFAULT_LOCALE="es"`, catálogos dict
   inmutables con claves semánticas (`ui.*`, `state.*`, `qr.*`, `classify.*`, `archive.*`,
   `storage.*`, `server.*`), placeholders nombrados `{...}`, plurales `{"one","other"}`, listas
   formateadas por locale; sin gettext `.mo` ni build step. `normalize_locale`,
@@ -485,7 +485,9 @@ row.choice = {mode: "auto"|"explicit", system: string|null,
   `/app.js`; CSP sin cambios. JS actualiza `document.documentElement.lang` al cambiar en vivo.
 - Español neutro (`tú`: "Escribe", "Abre", "Elige", "Pulsa", "Espera"), sin voseo ni `es-AR` en
   v2; "teléfono" en lugar de "móvil"; nombres propios/marcas/sistemas de `es_systems.cfg` sin
-  traducir. Inglés neutro, sentence case. Formateo con `Intl.NumberFormat`/`PluralRules`/`ListFormat`
+  traducir. Inglés neutro, sentence case. Francés, italiano, alemán y portugués de Brasil
+  (`pt-BR`; alias `pt`/`pt-*` normalizan a `pt-BR`) tienen catálogos completos y glifos propios
+  en la pantalla QR. Formateo con `Intl.NumberFormat`/`PluralRules`/`ListFormat`
   (bytes, porcentajes, conteos, listas); sin coma decimal fija.
 
 ### 5.2 Mensajes estructurados y cambio en vivo
@@ -505,7 +507,7 @@ row.choice = {mode: "auto"|"explicit", system: string|null,
 
 ### 5.3 Pantalla QR, fuente bitmap y fallback
 
-- Idioma = config `language`; marca `KNULLI // WEBDROP` fija; chips de idioma (`ES`/`EN`) y tema
+- Idioma = config `language`; marca `KNULLI // WEBDROP` fija; chips de idioma (`ES`/`EN`/`FR`/`IT`/`DE`/`PT`) y tema
   (etiqueta uppercase) arriba a la derecha; footer dos líneas (pitch 22 px a escala 2):
   - Línea 1: la **URL exacta** que codifica el QR (con `?pin=NNNNNN` si el PIN está activo), en
     mayúsculas por la fuente bitmap, centrada y con escala 2→1 para entrar en el ancho; sirve
@@ -515,7 +517,7 @@ row.choice = {mode: "auto"|"explicit", system: string|null,
     cuando el PIN está activo. El servidor acepta claves de query sin distinguir mayúsculas
     (`?PIN=`) para que la URL tipeada desde la pantalla funcione.
 - **Fuente:** extender la 5×7 con glifos compuestos de 10 filas = 3 filas de cabeza (acento A,
-  acento B, fila en blanco) + 7 filas base para `Á É Í Ó Ú Ü Ñ`; `¿`/`¡` como glifos 7 filas
+  acento B, fila en blanco) + 7 filas base para `Á É Í Ó Ú Ü Ñ À È Ì Ò Ù Â Ê Î Ô Û Ä Ë Ï Ö Ã Õ` y `Ç` con cola bajo la línea base; `¿`/`¡` como glifos 7 filas
   espejados de `?`/`!`. `_draw_text` alinea las 7 filas base en `y` (las compuestas se dibujan
   desde `y - 3*scale`) y usa pitch de línea de 11 filas (22 px a escala 2); `missing_glyphs()` y
   tests fallan si falta un glifo en lugar de reemplazar por espacio. `>` no está en la fuente: no
@@ -556,41 +558,41 @@ oscuros (`color-scheme: dark`), cambio instantáneo sin animación de colores:
 | `amber_crt` | Amber CRT | `AMBER CRT` | ámbar monocromo |
 | `synthwave` | Synthwave | `SYNTHWAVE` | púrpura/cyan/rosa/oro |
 | `game_boy` | Game Boy | `GAME BOY` | DMG oliva/verde |
-| `knulli` | Knulli | `KNULLI` | derivado del icono: navy, teal, ámbar, naranja |
+| `knulli` | Knulli | `KNULLI` | charcoal, azul, amarillo y verde (paleta de `roms-dashboard`) |
 
 Tokens web exactos (cada tema define los 28; las reglas de componentes usan solo variables, sin
 hex crudo fuera de los bloques de tema):
 
 | Token | cyberpunk | matrix | amber_crt | synthwave | game_boy | knulli |
 |---|---|---|---|---|---|---|
-| `--bg` | `#05060F` | `#000A05` | `#0C0700` | `#100620` | `#0C160C` | `#0E1822` |
-| `--bg-grid` | `#0C142A` | `#03160B` | `#241502` | `#281048` | `#162A16` | `#16283A` |
-| `--bg-scan` | `#03040A` | `#000503` | `#080400` | `#0A0316` | `#070F07` | `#0A121A` |
-| `--surface` | `#0A1024` | `#03170B` | `#1B1003` | `#1E0C3A` | `#172A17` | `#152433` |
-| `--surface-raised` | `#121C3A` | `#082612` | `#2B1A05` | `#2E1458` | `#223D22` | `#1E3346` |
-| `--surface-deep` | `#060A18` | `#010F08` | `#120B01` | `#160A2C` | `#101F10` | `#0A131C` |
-| `--backdrop` | `rgba(3,4,10,.82)` | `rgba(0,5,3,.82)` | `rgba(8,4,0,.84)` | `rgba(10,3,22,.82)` | `rgba(7,15,7,.82)` | `rgba(10,18,26,.82)` |
-| `--line` | `#20335E` | `#0F4523` | `#5A3708` | `#55248C` | `#375A37` | `#2B4559` |
-| `--line-strong` | `#4A6EB0` | `#1F8A48` | `#A26612` | `#9646DC` | `#5F8F5F` | `#587F95` |
-| `--text` | `#E8F8FF` | `#CFFFD9` | `#FFDCA0` | `#FAECFF` | `#E3F2B8` | `#F2F6F3` |
-| `--text-muted` | `#8FA9D2` | `#74C98C` | `#D8A050` | `#C09CE8` | `#A6BC72` | `#A9BAC6` |
-| `--text-faint` | `#607395` | `#4C8B5F` | `#966E35` | `#876AAB` | `#748952` | `#758693` |
+| `--bg` | `#05060F` | `#000804` | `#0C0700` | `#100620` | `#0F1C0F` | `#121212` |
+| `--bg-grid` | `#0C142A` | `#03160B` | `#241502` | `#281048` | `#1B301B` | `#162224` |
+| `--bg-scan` | `#03040A` | `#000503` | `#080400` | `#0A0316` | `#0A140A` | `#0C1214` |
+| `--surface` | `#0A1024` | `#031209` | `#1A0F02` | `#1E0C3A` | `#182C18` | `#162224` |
+| `--surface-raised` | `#121C3A` | `#072010` | `#2E1B04` | `#301458` | `#244024` | `#36441C` |
+| `--surface-deep` | `#060A18` | `#010B05` | `#100901` | `#140828` | `#122212` | `#0E1618` |
+| `--backdrop` | `rgba(5, 6, 15, 0.82)` | `rgba(0, 8, 4, 0.82)` | `rgba(12, 7, 0, 0.82)` | `rgba(16, 6, 32, 0.82)` | `rgba(15, 28, 15, 0.82)` | `rgba(18, 18, 18, 0.82)` |
+| `--line` | `#20335E` | `#104824` | `#643C08` | `#6028A0` | `#3A623A` | `#28383C` |
+| `--line-strong` | `#506DA4` | `#2B7B46` | `#9C600E` | `#9646DC` | `#699469` | `#4E97D1` |
+| `--text` | `#E8F8FF` | `#C8FFD6` | `#FFD68C` | `#FAECFF` | `#E0F0B0` | `#F4F7F7` |
+| `--text-muted` | `#849EC8` | `#68BE80` | `#D6963C` | `#BE96E6` | `#9CB46E` | `#9EB0B4` |
+| `--text-faint` | `#5C7099` | `#387C4A` | `#926429` | `#8360B2` | `#7A9062` | `#829195` |
 | `--on-accent` | `#05060F` | `#00140A` | `#1A0E00` | `#120622` | `#0C160C` | `#0A131C` |
-| `--accent` | `#00F5FF` | `#00FF66` | `#FFB000` | `#00F0FF` | `#B9D47A` | `#22D3BE` |
-| `--accent-2` | `#FF2BD6` | `#C6FF5C` | `#FF8A1F` | `#FF4FB8` | `#A3C46A` | `#F5AE43` |
-| `--accent-3` | `#A98BFF` | `#4DE8C2` | `#FFE38A` | `#B07CFF` | `#E3F2B8` | `#FF8A3D` |
-| `--accent-4` | `#C6FF3D` | `#9CFF7A` | `#FFE9A8` | `#FFD166` | `#D8F090` | `#7FB2FF` |
-| `--accent-strong` | `#59F8FF` | `#59FF9C` | `#FFCC59` | `#59F5FF` | `#D2E3A9` | `#6FE2D5` |
+| `--accent` | `#00F5FF` | `#00FF66` | `#FFB020` | `#00F0FF` | `#B8D078` | `#4E97D1` |
+| `--accent-2` | `#FF2BD6` | `#78FFA0` | `#FF8C14` | `#FF3CAC` | `#8CA858` | `#CACA6E` |
+| `--accent-3` | `#966EFF` | `#3CDC78` | `#E6780A` | `#AA6EFF` | `#708C46` | `#7EAAD2` |
+| `--accent-4` | `#C6FF3D` | `#BEFF5A` | `#FFD25A` | `#FFBE3C` | `#E0F0B0` | `#AAB856` |
+| `--accent-strong` | `#2EF7FF` | `#2EFF82` | `#FFBE48` | `#2EF3FF` | `#C5D890` | `#6EAAD9` |
 | `--focus-ring` | `#FFFFFF` | `#F2FFF5` | `#FFF6E0` | `#FFFFFF` | `#F4FFCC` | `#FFFFFF` |
-| `--selection` | `#083547` | `#033C1A` | `#3F2A03` | `#19305A` | `#314527` | `#174049` |
-| `--ok` | `#39FF88` | `#00E65C` | `#FFE9A8` | `#4DFFC8` | `#D8F090` | `#6EE7A8` |
-| `--warn` | `#FFB020` | `#F2E85C` | `#FF9E2C` | `#FFBE3C` | `#F0D878` | `#F5AE43` |
-| `--danger` | `#FF3B6B` | `#FF7A7A` | `#FF6A55` | `#FF6B8A` | `#FF9C84` | `#FF7B72` |
-| `--info` | `#00F5FF` | `#4DE8C2` | `#FFE38A` | `#00F0FF` | `#D8F090` | `#7FB2FF` |
-| `--ok-surface` | `#123634` | `#033818` | `#3F331D` | `#263351` | `#364A2A` | `#234346` |
-| `--warn-surface` | `#312A23` | `#293818` | `#3F270A` | `#42283A` | `#3A4627` | `#393A36` |
-| `--danger-surface` | `#31172F` | `#2B271D` | `#3F1E10` | `#421B47` | `#3C3C28` | `#3A323D` |
-| `--info-surface` | `#083547` | `#0F3828` | `#3F3219` | `#19305A` | `#364A2A` | `#263B54` |
+| `--selection` | `#083547` | `#033C1A` | `#3F2A03` | `#19305A` | `#314527` | `#1C2731` |
+| `--ok` | `#39FF88` | `#00E650` | `#FFE082` | `#50FFC8` | `#A8C468` | `#8CCB7A` |
+| `--warn` | `#FFB020` | `#DCFF78` | `#FFC440` | `#FF8C3C` | `#C8DC8C` | `#D6B45A` |
+| `--danger` | `#FF3B6B` | `#FF6060` | `#FF6040` | `#FF5078` | `#D37B6B` | `#E06C75` |
+| `--info` | `#00F5FF` | `#00FF66` | `#FFB020` | `#00F0FF` | `#B8D078` | `#4E97D1` |
+| `--ok-surface` | `#0D2E22` | `#002C10` | `#332A15` | `#1A2E3B` | `#27371D` | `#263023` |
+| `--warn-surface` | `#2D2112` | `#233017` | `#33250A` | `#361B24` | `#2D3B23` | `#312C1E` |
+| `--danger-surface` | `#2D0E1E` | `#291613` | `#33150A` | `#36122E` | `#2E2B1E` | `#332022` |
+| `--info-surface` | `#042C35` | `#003014` | `#332205` | `#0D2B44` | `#2A3920` | `#1C2731` |
 
 No-color tokens (`:root`): `--font-display: "Arial Black", "Avenir Next", "Segoe UI", Roboto,
 system-ui, sans-serif`; `--font-body: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans",
@@ -606,10 +608,11 @@ Contraste ya verificado (AA): texto 10.0–15.4:1, muted 5.7–8.1:1, `--line-st
 
 Paleta SDL por tema (`themes.py`; `QR_LIGHT=#FFFFFF` y `QR_DARK=#000000` fijos, nunca del tema):
 constantes `SD_BG, SD_GRID, SD_SCAN, SD_PANEL, SD_DEEP, SD_LINE, SD_LINE_HI, SD_TEXT, SD_MUTED,
-SD_ACCENT, SD_ACCENT2, SD_PIN, SD_OK, SD_WARN, SD_DANGER` con los mismos hex que
-`--bg, --bg-grid, --bg-scan, --surface, --surface-deep, --line, --line-strong, --text,
---text-muted, --accent, --accent-2` y `SD_PIN = --accent-4`, `SD_OK = --ok`, `SD_WARN = --warn`,
-`SD_DANGER = --danger`.
+SD_ACCENT, SD_ACCENT2, SD_PIN, SD_OK, SD_WARN, SD_DANGER` derivadas de las mismas paletas de
+`roms-dashboard` (`bg, bg_grid, bg_scan, panel, panel_deep, border, border_hi, text, muted, cyan,
+magenta, lime, green, amber, red`), con `SD_ACCENT2 = magenta`, `SD_PIN = lime` y los tokens
+compartidos iguales a los web (`--bg`, `--bg-grid`, `--bg-scan`, `--surface`, `--line`,
+`--line-strong`, `--text`, `--text-muted`, `--accent`, `--ok`, `--danger`).
 
 ### 6.2 Aplicación de tema/idioma
 

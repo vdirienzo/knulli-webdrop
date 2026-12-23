@@ -14,6 +14,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from .i18n import SUPPORTED as SUPPORTED_LANGUAGES, normalize_locale
+
 LOGGER = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
@@ -23,7 +25,6 @@ MIN_PORT = 1024
 MAX_PORT = 65535
 RESERVED_PORT = 1234
 DEFAULT_LANGUAGE = "es"
-SUPPORTED_LANGUAGES = ("es", "en")
 DEFAULT_THEME = "cyberpunk"
 _FALLBACK_THEMES = (
     "cyberpunk",
@@ -115,7 +116,8 @@ def validate_config(data, *, strict: bool = False) -> Config:
         raise ConfigError("El campo pin_enabled debe ser verdadero o falso.")
 
     language = data.get("language", DEFAULT_LANGUAGE)
-    if not isinstance(language, str) or language not in SUPPORTED_LANGUAGES:
+    canonical = normalize_locale(language)
+    if canonical is None:
         if strict:
             raise ConfigError(f"Idioma no soportado: {language!r}.")
         LOGGER.warning(
@@ -124,6 +126,8 @@ def validate_config(data, *, strict: bool = False) -> Config:
             DEFAULT_LANGUAGE,
         )
         language = DEFAULT_LANGUAGE
+    else:
+        language = canonical
 
     theme = data.get("theme", DEFAULT_THEME)
     known_themes = _known_themes()

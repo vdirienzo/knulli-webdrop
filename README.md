@@ -20,7 +20,7 @@ background.
 - One Python process, standard library only: no pip packages, no build step,
   no external fonts or JavaScript libraries.
 - Mobile-first web UI for iPhone Safari and Android Chrome, with six dark neon
-  themes, Spanish/English UI, a searchable system picker and clear row states.
+  themes, six UI languages (Spanish, English, French, Italian, German and Brazilian Portuguese), a searchable system picker and clear row states.
 - QR screen on the console (640×480) in the same six themes, matching the web
   UI language, with a large PIN plate when the optional PIN is enabled.
 - Optional rotating 6-digit PIN, **off by default**; when enabled, a fresh PIN
@@ -33,7 +33,7 @@ background.
 
 ## Screenshots
 
-Screenshots from the v2 app (Spanish; English is also available).
+Screenshots from the v2 app (Spanish; English, French, Italian, German and Brazilian Portuguese are also available).
 
 ### Web UI — "La bahía neón"
 
@@ -65,6 +65,11 @@ Boy and KNULLI.*
 | ![KNULLI QR screen in English with PIN](docs/screenshots/qr-knulli-en.png) | ![Matrix QR screen without PIN](docs/screenshots/qr-matrix.png) |
 | *QR screen language follows `config.json`; QR chips show language and theme.* | *QR card stays black-on-white for reliable scanning; theme colors stay outside the card.* |
 
+| Cyberpunk, PIN on (French) | Synthwave, PIN on (Brazilian Portuguese) |
+|---|---|
+| ![French QR screen with PIN](docs/screenshots/qr-french.png) | ![Brazilian Portuguese QR screen with PIN](docs/screenshots/qr-portuguese.png) |
+| *The same screen with `language: "fr"`; accents use the extended bitmap font.* | *The same screen with `language: "pt-BR"`; all six languages share the theme system.* |
+
 ## Features
 
 - **On-demand lifecycle:** `Tools → KNULLI WebDrop` runs one process containing
@@ -74,7 +79,8 @@ Boy and KNULLI.*
   instance lock prevents two copies from running.
 - **QR screen:** 640×480 pixel-art screen with brand header, language/theme
   chips, high-contrast black-on-white QR card and footer hints. Six themes and
-  Spanish/English copy with accented glyphs. When a PIN is enabled, the QR
+  six languages (Spanish, English, French, Italian, German and Brazilian
+  Portuguese) with accented glyphs. When a PIN is enabled, the QR
   includes it and the PIN is also shown in large grouped digits (`482 913`).
 - **Mobile-first web UI:** "La bahía neón" design for iPhone and Android with
   a cartridge-slot drop bay, cartridge-label file rows, native `<progress>`,
@@ -90,12 +96,13 @@ Boy and KNULLI.*
   `synthwave`, `game_boy`, `knulli`) with shared semantic tokens between the
   web CSS and SDL screen. Web theme changes apply instantly; the QR screen picks
   up the new theme on its next activation.
-- **Spanish/English i18n:** only for user-facing surfaces — the QR screen, the
-  web UI and server messages shown in the web UI. One catalog with structured
-  message codes/params; language can change live in the browser without losing
-  queued rows. Web language follows query/cookie/`Accept-Language`/config;
-  QR language follows `config.json`. CLI, installer, logs, Tools description
-  and this README remain English.
+- **Six-language i18n (ES/EN/FR/IT/DE/PT-BR):** only for user-facing surfaces —
+  the QR screen, the web UI and server messages shown in the web UI. One
+  catalog with structured message codes/params; language can change live in
+  the browser without losing queued rows. Web language follows
+  query/cookie/`Accept-Language`/config (`pt`/`pt-PT` aliases resolve to
+  `pt-BR`); QR language follows `config.json`. CLI, installer, logs, Tools
+  description and this README remain English.
 - **Classification from `es_systems.cfg`:** never a hard-coded system list;
   extension, header/ISO magic bytes and archive contents in a defined order.
 - **Advisory ZIP preview + authoritative upload:** the browser reads only the
@@ -394,8 +401,9 @@ choices are never remembered.
 
 The settings dialog contains (in order):
 
-- **Language:** browser language (`Español`/`English`) applied live without
-  reloading or losing rows, plus the console/QR language written to
+- **Language:** browser language (`Español`, `English`, `Français`, `Italiano`,
+  `Deutsch`, `Português (Brasil)`) applied live without reloading or losing
+  rows, plus the console/QR language written to
   `config.json` for the next activation.
 - **Theme:** the six theme cards; applies instantly to the web UI via
   `POST /api/config {theme}` (with revert on failure) and to the QR screen next
@@ -438,7 +446,7 @@ truth. It is written atomically (temp file in the same directory, `fsync`,
 | `schema` | integer `1` | `1` | Unsupported versions raise a configuration error |
 | `port` | integer `1024`–`65535` | `8080` | `1234` is forbidden (EmulationStation API). Read-only in the web UI/API; edit this file only. Changes apply on next activation |
 | `pin_enabled` | boolean | `false` | Enables the optional rotating 6-digit PIN; applies on next activation (`restart_required: true`) |
-| `language` | `"es"` or `"en"` | `"es"` | Language of the console QR screen and fallback for the web UI. Unknown values fall back with a log warning |
+| `language` | `"es"`, `"en"`, `"fr"`, `"it"`, `"de"` or `"pt-BR"` | `"es"` | Language of the console QR screen and fallback for the web UI (`pt` and other `pt-*` tags normalize to `pt-BR`). Unknown values fall back with a log warning |
 | `theme` | theme id | `"cyberpunk"` | One of `cyberpunk`, `matrix`, `amber_crt`, `synthwave`, `game_boy`, `knulli`. Unknown values fall back to `cyberpunk` with a log warning |
 
 - Unknown keys are ignored on read and preserved on write. No secrets are ever
@@ -725,8 +733,9 @@ current PIN to stdout.
   `/removegames`, `/reloadgames`, `/messagebox`).
 - Header offsets and magic bytes were re-derived from public format
   documentation; no tables were copied from GPL or AGPL projects.
-- The neon theme palettes were derived from the `roms-dashboard` project and
-  the KNULLI app icon; the QR encoder is the pure-Python implementation in
+- The neon theme palettes come from the `roms-dashboard` project, mapped to
+  KNULLI WebDrop's web/SDL tokens with small accessibility lifts; the QR
+  encoder is the pure-Python implementation in
   `qr.py`.
 - KNULLI and EmulationStation are the work of their own projects. This
   repository is not affiliated with them.

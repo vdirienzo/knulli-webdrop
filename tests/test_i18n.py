@@ -1,4 +1,4 @@
-"""Tests for the Spanish/English catalogs and locale negotiation."""
+"""Tests for the ES/EN/FR/IT/DE/PT-BR catalogs and locale negotiation."""
 
 import json
 import re
@@ -245,6 +245,10 @@ REQUIRED_UI_KEYS = {
     "ui.language.label",
     "ui.language.es",
     "ui.language.en",
+    "ui.language.fr",
+    "ui.language.it",
+    "ui.language.de",
+    "ui.language.pt-BR",
     "ui.dock.upload_many",
     "ui.dock.progress",
     "ui.dock.disabled.needs_system",
@@ -282,16 +286,27 @@ def placeholders(value):
 
 class CatalogParityTests(unittest.TestCase):
     def test_constants(self):
-        self.assertEqual(i18n.SUPPORTED, ("es", "en"))
+        self.assertEqual(i18n.SUPPORTED, ("es", "en", "fr", "it", "de", "pt-BR"))
         self.assertEqual(i18n.DEFAULT_LOCALE, "es")
-        self.assertEqual(i18n.NATIVE_NAMES, {"es": "Español", "en": "English"})
+        self.assertEqual(
+            i18n.NATIVE_NAMES,
+            {
+                "es": "Español",
+                "en": "English",
+                "fr": "Français",
+                "it": "Italiano",
+                "de": "Deutsch",
+                "pt-BR": "Português (Brasil)",
+            },
+        )
 
     def test_catalogs_are_immutable_and_have_same_keys(self):
-        self.assertEqual(set(i18n.CATALOGS), {"es", "en"})
+        self.assertEqual(set(i18n.CATALOGS), set(i18n.SUPPORTED))
         es = i18n.CATALOGS["es"]
-        en = i18n.CATALOGS["en"]
-        self.assertEqual(set(es), set(en))
         self.assertGreater(len(es), 200)
+        for locale, catalog in i18n.CATALOGS.items():
+            with self.subTest(locale=locale):
+                self.assertEqual(set(catalog), set(es))
         with self.assertRaises(TypeError):
             es["ui.brand"] = "changed"
         with self.assertRaises(TypeError):
@@ -312,24 +327,30 @@ class CatalogParityTests(unittest.TestCase):
 
     def test_placeholders_match_between_locales_and_plural_forms(self):
         es = i18n.CATALOGS["es"]
-        en = i18n.CATALOGS["en"]
-        for key in es:
-            with self.subTest(key=key):
-                es_value = es[key]
-                en_value = en[key]
-                self.assertEqual(
-                    isinstance(es_value, Mapping),
-                    isinstance(en_value, Mapping),
-                    "plural shape differs",
-                )
-                self.assertEqual(placeholders(es_value), placeholders(en_value))
-                if isinstance(es_value, Mapping):
+        for locale in i18n.SUPPORTED:
+            other = i18n.CATALOGS[locale]
+            for key in es:
+                with self.subTest(locale=locale, key=key):
+                    es_value = es[key]
+                    other_value = other[key]
                     self.assertEqual(
-                        placeholders(es_value["one"]),
-                        placeholders(es_value["other"]),
-                        "one/other placeholder mismatch",
+                        isinstance(es_value, Mapping),
+                        isinstance(other_value, Mapping),
+                        "plural shape differs",
                     )
-                    self.assertIn("count", placeholders(es_value))
+                    self.assertEqual(placeholders(es_value), placeholders(other_value))
+                    if isinstance(es_value, Mapping):
+                        self.assertEqual(
+                            placeholders(es_value["one"]),
+                            placeholders(es_value["other"]),
+                            "one/other placeholder mismatch",
+                        )
+                        self.assertEqual(
+                            placeholders(other_value["one"]),
+                            placeholders(other_value["other"]),
+                            "one/other placeholder mismatch",
+                        )
+                        self.assertIn("count", placeholders(es_value))
 
     def test_no_voseo_or_movil_in_spanish_catalog(self):
         banned = re.compile(
@@ -393,10 +414,18 @@ class CatalogParityTests(unittest.TestCase):
                     self.assertIn(key, catalog)
 
     def test_language_names_and_theme_labels_are_native_and_identical(self):
-        for key in ("ui.language.es", "ui.language.en"):
-            self.assertEqual(i18n.CATALOGS["es"][key], i18n.CATALOGS["en"][key])
-        self.assertEqual(i18n.CATALOGS["es"]["ui.language.es"], "Español")
-        self.assertEqual(i18n.CATALOGS["es"]["ui.language.en"], "English")
+        names = {
+            "es": "Español",
+            "en": "English",
+            "fr": "Français",
+            "it": "Italiano",
+            "de": "Deutsch",
+            "pt-BR": "Português (Brasil)",
+        }
+        for locale, catalog in i18n.CATALOGS.items():
+            for language, native in names.items():
+                with self.subTest(locale=locale, language=language):
+                    self.assertEqual(catalog[f"ui.language.{language}"], native)
         themes = {
             "cyberpunk": "Cyberpunk",
             "matrix": "Matrix",
@@ -405,10 +434,11 @@ class CatalogParityTests(unittest.TestCase):
             "game_boy": "Game Boy",
             "knulli": "Knulli",
         }
-        for theme_id, label in themes.items():
-            key = f"ui.settings.theme_name.{theme_id}"
-            self.assertEqual(i18n.CATALOGS["es"][key], label)
-            self.assertEqual(i18n.CATALOGS["en"][key], label)
+        for locale, catalog in i18n.CATALOGS.items():
+            for theme_id, label in themes.items():
+                key = f"ui.settings.theme_name.{theme_id}"
+                with self.subTest(locale=locale, theme=theme_id):
+                    self.assertEqual(catalog[key], label)
 
 
 class TranslationTests(unittest.TestCase):
@@ -550,7 +580,14 @@ class NegotiationTests(unittest.TestCase):
         self.assertEqual(i18n.normalize_locale("es_419"), "es")
         self.assertEqual(i18n.normalize_locale("en-GB"), "en")
         self.assertEqual(i18n.normalize_locale("en_US"), "en")
-        self.assertIsNone(i18n.normalize_locale("fr"))
+        self.assertEqual(i18n.normalize_locale("fr"), "fr")
+        self.assertEqual(i18n.normalize_locale("fr-CA"), "fr")
+        self.assertEqual(i18n.normalize_locale("it-IT"), "it")
+        self.assertEqual(i18n.normalize_locale("de-AT"), "de")
+        self.assertEqual(i18n.normalize_locale("pt"), "pt-BR")
+        self.assertEqual(i18n.normalize_locale("pt-BR"), "pt-BR")
+        self.assertEqual(i18n.normalize_locale("pt_PT"), "pt-BR")
+        self.assertIsNone(i18n.normalize_locale("ja"))
         self.assertIsNone(i18n.normalize_locale("espanol"))
         self.assertIsNone(i18n.normalize_locale(""))
         self.assertIsNone(i18n.normalize_locale(None))
@@ -607,12 +644,21 @@ class NegotiationTests(unittest.TestCase):
         )
         self.assertEqual(
             i18n.resolve_locale(
-                query="fr",
+                query="ja",
                 cookie="en",
                 accept_language="es",
                 config_locale="es",
             ),
             "en",
+        )
+        self.assertEqual(
+            i18n.resolve_locale(
+                query="fr",
+                cookie="en",
+                accept_language="es",
+                config_locale="es",
+            ),
+            "fr",
         )
         self.assertEqual(
             i18n.resolve_locale(
@@ -640,13 +686,32 @@ class NegotiationTests(unittest.TestCase):
         )
         self.assertEqual(
             i18n.resolve_locale(accept_language="fr, en;q=0.5", config_locale="es"),
+            "fr",
+        )
+        self.assertEqual(
+            i18n.resolve_locale(accept_language="fr-CA", config_locale="en"), "fr"
+        )
+        self.assertEqual(
+            i18n.resolve_locale(accept_language="de-AT", config_locale="es"), "de"
+        )
+        self.assertEqual(
+            i18n.resolve_locale(accept_language="it-CH", config_locale="es"), "it"
+        )
+        self.assertEqual(
+            i18n.resolve_locale(accept_language="pt-PT", config_locale="en"), "pt-BR"
+        )
+        self.assertEqual(
+            i18n.resolve_locale(accept_language="pt", config_locale="en"), "pt-BR"
+        )
+        self.assertEqual(
+            i18n.resolve_locale(accept_language="ja, en;q=0.5", config_locale="es"),
             "en",
         )
         self.assertEqual(
-            i18n.resolve_locale(accept_language="fr", config_locale="en"), "en"
+            i18n.resolve_locale(accept_language="ja", config_locale="en"), "en"
         )
         self.assertEqual(
-            i18n.resolve_locale(accept_language="fr", config_locale="fr"), "es"
+            i18n.resolve_locale(accept_language="ja", config_locale="ja"), "es"
         )
         self.assertEqual(
             i18n.resolve_locale(
@@ -675,7 +740,7 @@ class NegotiationTests(unittest.TestCase):
         )
         self.assertEqual(
             i18n.resolve_locale(
-                accept_language="fr;q=1, *;q=0.5", config_locale="en"
+                accept_language="ja;q=1, *;q=0.5", config_locale="en"
             ),
             "en",
         )
@@ -707,11 +772,23 @@ class NegotiationTests(unittest.TestCase):
             i18n.resolve_request_locale(
                 {"Accept-Language": "fr;q=1, en;q=0.5"}, {}, "es"
             ),
+            "fr",
+        )
+        self.assertEqual(
+            i18n.resolve_request_locale(
+                {"Accept-Language": "ja;q=1, en;q=0.5"}, {}, "es"
+            ),
             "en",
         )
         self.assertEqual(
             i18n.resolve_request_locale(
                 {"Accept-Language": "en-US"}, {"lang": "fr"}, "es"
+            ),
+            "fr",
+        )
+        self.assertEqual(
+            i18n.resolve_request_locale(
+                {"Accept-Language": "en-US"}, {"lang": "ja"}, "es"
             ),
             "en",
         )
@@ -768,7 +845,7 @@ class TemplateAndJsTests(unittest.TestCase):
         body = text[len("window.KW_I18N = "):].rstrip()
         self.assertTrue(body.endswith(";"))
         payload = json.loads(body[:-1])
-        self.assertEqual(set(payload), {"es", "en"})
+        self.assertEqual(set(payload), set(i18n.SUPPORTED))
         for locale in i18n.SUPPORTED:
             self.assertEqual(set(payload[locale]), set(i18n.CATALOGS[locale]))
             self.assertEqual(
