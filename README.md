@@ -1,11 +1,8 @@
 # KNULLI WebDrop
 
-> **Status: v2 design preview.** The screenshots below show the planned v2 web UI
-> and console QR screen from the design prototype. The current code on `main`
-> still implements v1 (a boot-time user service with a token in the QR URL) until
-> the v2 implementation lands. The approved v2 design lives in
-> [`docs/superpowers/specs/2026-12-22-knulli-webdrop-v2-design.md`](docs/superpowers/specs/2026-12-22-knulli-webdrop-v2-design.md);
-> the sections below describe the v2 target, not features already shipped.
+> **v2 is implemented on this branch.** The screenshots below come from the v2
+> app. Design notes live in
+> [`docs/superpowers/specs/2026-12-22-knulli-webdrop-v2-design.md`](docs/superpowers/specs/2026-12-22-knulli-webdrop-v2-design.md).
 
 KNULLI WebDrop turns a KNULLI handheld (Anbernic RG40XX-H and other
 Batocera-based consoles) into a local drop bay for ROMs: open **Tools → KNULLI
@@ -36,23 +33,21 @@ background.
 
 ## Screenshots
 
-Design previews from the v2 prototype. The UI shown is Spanish; English is also
-available. Screenshots are illustrative and are not a recording of the current
-`main` branch.
+Screenshots from the v2 app (Spanish; English is also available).
 
 ### Web UI — "La bahía neón"
 
 | Mobile (390×844) | Desktop (1280×900) |
 |---|---|
-| ![Mobile upload bay with three ROM rows](docs/screenshots/web-mobile.png) | ![Desktop upload bay and queue](docs/screenshots/web-desktop.png) |
-| *Mobile: compact cartridge-bay drop area, cartridge-label rows and a fixed bottom upload dock.* | *Desktop: sticky bay on the left, queue on the right, same dock actions.* |
+| ![Mobile upload bay with ROM rows](docs/screenshots/web-mobile.png) | ![Desktop upload bay and queue](docs/screenshots/web-desktop.png) |
+| *Mobile: compact cartridge-bay drop area, cartridge-label rows, detected system plates and a fixed bottom upload dock.* | *Desktop: sticky bay on the left, queue on the right, same dock actions.* |
 
 | PIN login | Settings |
 |---|---|
 | ![PIN login screen](docs/screenshots/web-pin-login.png) | ![Settings sheet with theme and language](docs/screenshots/web-settings.png) |
 | *Optional PIN pairing screen (only shown when `pin_enabled` is on).* | *Settings: theme cards, language and security/server options.* |
 
-![The five non-default themes side by side](docs/screenshots/web-themes.png)
+![The six themes side by side](docs/screenshots/web-themes.png)
 
 *The six themes share one semantic token set between the web UI and the QR
 screen: Cyberpunk (default, shown above), Matrix, Amber CRT, Synthwave, Game
@@ -63,14 +58,14 @@ Boy and KNULLI.*
 | Cyberpunk, PIN off (Spanish) | Amber CRT, PIN on (Spanish) |
 |---|---|
 | ![Cyberpunk QR screen without PIN](docs/screenshots/qr-cyberpunk.png) | ![Amber CRT QR screen with PIN](docs/screenshots/qr-amber-pin.png) |
-| *Default mode: the QR opens the bare URL with no login.* | *PIN enabled: the QR auto-pairs and the PIN is shown below for manual entry.* |
+| *Default mode: the QR opens the bare URL and the URL is printed below it for typing on a PC.* | *PIN enabled: the QR auto-pairs, the PIN is shown in the plate and the URL below is printed for manual entry on a PC.* |
 
-| KNULLI theme, PIN on (English) | Matrix, PIN off (Spanish, v10 QR) |
+| KNULLI theme, PIN on (English) | Matrix, PIN off (Spanish) |
 |---|---|
-| ![KNULLI QR screen in English with PIN](docs/screenshots/qr-knulli-en.png) | ![Matrix QR screen with dense version 10 code](docs/screenshots/qr-matrix.png) |
-| *QR screen language follows `config.json`; QR chips show language and theme.* | *QR card stays black-on-white for reliable scanning; dense codes stay within the 640×480 layout.* |
+| ![KNULLI QR screen in English with PIN](docs/screenshots/qr-knulli-en.png) | ![Matrix QR screen without PIN](docs/screenshots/qr-matrix.png) |
+| *QR screen language follows `config.json`; QR chips show language and theme.* | *QR card stays black-on-white for reliable scanning; theme colors stay outside the card.* |
 
-## Features (v2 design)
+## Features
 
 - **On-demand lifecycle:** `Tools → KNULLI WebDrop` runs one process containing
   the HTTP server thread and the SDL QR screen. The socket is bound before the
@@ -230,10 +225,6 @@ you to choose. Extensions shared by several systems, such as `.bin`, `.rom`,
 
 ## Install
 
-> The v2 installer replaces the v1 boot service with the on-demand Tools app.
-> Until the v2 implementation lands, `install.sh` on `main` still installs the
-> v1 service; the v2 design and migration behaviour are described here.
-
 ### Requirements
 
 On your PC:
@@ -322,14 +313,15 @@ The v2 installer upgrades an existing v1 installation in place:
 legacy service entry, and deletes the app folder (including `config.json` and
 staging), launcher, icon and game list entry.
 
-## Usage (v2 design)
+## Usage
 
 ### Opening WebDrop
 
 Open **Tools → KNULLI WebDrop** on the console. A single process starts the
 HTTP server and opens the full-screen QR screen. Scan the QR code with the
-phone camera to open the page, or type the shown address into a PC browser.
-Press any button or key (or close the screen) to return to EmulationStation.
+phone camera to open the page, or type the address shown below the QR into a
+PC browser. Press any button or key (or close the screen) to return to
+EmulationStation.
 
 Closing the screen stops the server immediately: active uploads are drained for
 up to 2 seconds, in-flight streams are aborted safely and temporary `.part`
@@ -348,10 +340,10 @@ In Tools mode, a server is never left running without a way to close it.
   endpoints are open to anyone on the same LAN while the app is open.
 - **PIN on:** every activation generates a new random 6-digit PIN in memory.
   The QR encodes `http://<lan-ip>:8080/?pin=NNNNNN` so scanning auto-pairs the
-  phone; the screen also shows the PIN in large digits (`482 913`) for manual
-  entry. The PIN is never written to disk, never logged and never returned by
-  an API. Closing and reopening the app invalidates the PIN and every session;
-  clients must enter the new PIN.
+  phone; the screen also shows the PIN in large digits (`482 913`) and prints
+  the full URL below it for manual entry on a PC. The PIN is never written to
+  disk, never logged and never returned by an API. Closing and reopening the
+  app invalidates the PIN and every session; clients must enter the new PIN.
 
 The QR screen follows `config.json` for language and theme (defaults:
 `language: "es"`, `theme: "cyberpunk"`). Theme and language changes made on the
@@ -484,7 +476,7 @@ All six use a shared semantic token set with contrast checked for WCAG AA; the
 QR card itself is always pure black modules on pure white with an intact quiet
 zone, independent of the theme.
 
-## HTTP API reference (v2 design)
+## HTTP API reference
 
 Every response carries `Content-Length`, `Cache-Control: no-store`,
 `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`. Errors on
@@ -619,24 +611,20 @@ and registered explicitly in the server's allow-list.
 ### Layout
 
 ```
-knulli_webdrop/            app package: systems, classify, archives, storage, esapi, server, web/
-knulli_webdrop/qr.py       pure-Python QR code generator (byte mode)
-knulli_webdrop/qrscreen.py SDL2 QR screen and its command line
-service/knulliwebdrop      legacy v1 boot service (removed in v2)
+knulli_webdrop/            app package: config, themes, i18n, auth, systems, classify,
+                           archives, storage, esapi, server, qr, qrscreen, web/
+knulli_webdrop/web/        index.html template, app.css, app.js, themes.css, zip.js
 tools/                     Tools launcher and show_url.py (thin launcher for the app)
 assets/                    the app icon
 install.sh                 installer that runs on the PC
+run.sh                     run the app locally on a PC for testing
 tests/                     unittest suite (stdlib only)
 docs/superpowers/specs/    v1 and v2 design documents
-docs/screenshots/          README demo screenshots (v2 design previews)
+docs/screenshots/          README demo screenshots
 ```
 
-The v2 design adds configuration, themes, i18n and lifecycle modules
-(`config.py`, `themes.py`, `i18n.py`, `web/zip.js`, `web/i18n.js`,
-`web/themes.css` or equivalent token wiring) with a parity test between the
-Python theme registry and the web CSS. The code, CLI, installer and this README
-stay in English; only the QR screen, web UI and web-visible server messages are
-localized (`es`/`en`).
+The code, CLI, installer and this README stay in English; only the QR screen,
+web UI and web-visible server messages are localized (`es`/`en`).
 
 ### Running the tests
 
@@ -644,15 +632,26 @@ localized (`es`/`en`).
 python3 -m unittest discover -s tests -v
 ```
 
-The current suite needs nothing but the standard library and passes on Python
-3.12 and 3.14. The v2 design adds lifecycle, config, auth/rate-limit, ZIP
-preview and web accessibility tests, with Node/Chrome checks in development and
-documented skips on the console.
+The suite needs nothing but the standard library and passes on Python 3.12
+(console, with documented Node/Chrome skips) and 3.14 (development, including
+Node/Chrome tests with 0 skips).
 
-### Running it locally
+### Running it locally on a PC
 
-Headless development server (foreground until `SIGINT`/`SIGTERM`; not used by
-Tools):
+The quickest way to try the app locally is `run.sh`:
+
+```sh
+./run.sh
+```
+
+It creates isolated folders under `.local/` (ignored by git), generates
+`es_systems.local.cfg` from the test fixture and starts the headless server
+without EmulationStation on `http://127.0.0.1:8080/`. `Ctrl+C` stops it.
+Environment overrides: `HOST`, `PORT`, `PYTHON`, `LOCAL_DIR`. Extra arguments
+are passed to the app, for example `./run.sh --check` or `./run.sh --screen`
+(on a PC with SDL2).
+
+Equivalent manual command:
 
 ```sh
 mkdir -p roms state
@@ -664,8 +663,8 @@ python3 -m knulli_webdrop --roms "$PWD/roms" --state-dir "$PWD/state" \
 `--no-es` keeps the app from talking to EmulationStation, and `--roms`,
 `--state-dir`, `--es-systems`, `--runtime-dir` and `--log-file` point it at
 local folders. The table keeps only systems whose `<path>` is inside the ROMs
-folder, which is why the fixture is rewritten above. In v2, `--screen` runs the
-Tools mode (HTTP server + QR screen), `--check` validates config, system table,
+folder, which is why the fixture is rewritten above. `--screen` runs the Tools
+mode (HTTP server + QR screen), `--check` validates config, system table,
 static files and a test bind of the configured port and exits 0/1 with a
 one-line error, and `--print-only` / `--png` remain developer helpers without a
 server. The headless server prints the URL and, when PIN is enabled, the

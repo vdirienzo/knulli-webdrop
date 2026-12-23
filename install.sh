@@ -551,7 +551,13 @@ chmod +x "\$folder/$LAUNCHER_NAME"
 cp "$APP_DIR/assets/$IMAGE_NAME" "\$folder/images/$IMAGE_NAME"
 if [ -f "\$folder/gamelist.xml" ] && grep -qF "$LAUNCHER_NAME" "\$folder/gamelist.xml"; then
     # Already listed: adding it again could duplicate the entry in the menu.
-    echo "the game list of \$folder already has the entry"
+    # Update the v1 description in place when it is still there.
+    if grep -qF 'Shows the KNULLI WebDrop address and token on the console screen.' "\$folder/gamelist.xml"; then
+        sed -i 's#Shows the KNULLI WebDrop address and token on the console screen\.#Starts KNULLI WebDrop and shows its address and QR code on the console screen; shows the PIN when enabled.#g' "\$folder/gamelist.xml"
+        echo "the game list of \$folder already has the entry; updated its description"
+    else
+        echo "the game list of \$folder already has the entry"
+    fi
 else
     curl -s --fail -X POST -H 'Content-Type: application/xml' --data-binary @- "$ES_API/addgames/\$system" <<'XML'
 <?xml version="1.0"?>
