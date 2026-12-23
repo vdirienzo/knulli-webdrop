@@ -8,6 +8,7 @@
 #
 # Environment overrides:
 #   HOST=127.0.0.1 PORT=8080 PYTHON=python3 LOCAL_DIR=.local
+#   PORT must be between 1024 and 65535 and not 1234 (EmulationStation API).
 #
 # Extra arguments are passed to `python3 -m knulli_webdrop` (for example
 # `./run.sh --screen` on a PC with SDL2, or `./run.sh --check`).
@@ -34,8 +35,12 @@ case "$PORT" in
         exit 2
         ;;
 esac
-if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
-    printf 'ERROR: PORT must be between 1 and 65535, got %s\n' "$PORT" >&2
+if [ "$PORT" -lt 1024 ] || [ "$PORT" -gt 65535 ]; then
+    printf 'ERROR: PORT must be between 1024 and 65535, got %s\n' "$PORT" >&2
+    exit 2
+fi
+if [ "$PORT" -eq 1234 ]; then
+    printf 'ERROR: PORT 1234 is reserved by EmulationStation; choose another port\n' >&2
     exit 2
 fi
 

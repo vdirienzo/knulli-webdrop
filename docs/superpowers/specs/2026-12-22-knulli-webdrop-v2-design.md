@@ -507,10 +507,13 @@ row.choice = {mode: "auto"|"explicit", system: string|null,
 
 - Idioma = config `language`; marca `KNULLI // WEBDROP` fija; chips de idioma (`ES`/`EN`) y tema
   (etiqueta uppercase) arriba a la derecha; footer dos líneas (pitch 22 px a escala 2):
-  - PIN off: `Escanea el código con tu teléfono` / `Scan the code with your phone` +
-    `Pulsa un botón para volver` / `Press any button to go back`.
-  - PIN on: `Escanea el código o introduce el PIN` / `Scan the code or enter the PIN` + segunda
-    línea igual; placa `PIN 482 913`.
+  - Línea 1: la **URL exacta** que codifica el QR (con `?pin=NNNNNN` si el PIN está activo), en
+    mayúsculas por la fuente bitmap, centrada y con escala 2→1 para entrar en el ancho; sirve
+    para tipearla a mano en una PC sin cámara. Si no se pasa URL (tests/fallback), se conserva la
+    pista localizada `qr.footer.scan` / `qr.footer.scan_or_pin`.
+  - Línea 2: `Pulsa un botón para volver` / `Press any button to go back`; placa `PIN 482 913`
+    cuando el PIN está activo. El servidor acepta claves de query sin distinguir mayúsculas
+    (`?PIN=`) para que la URL tipeada desde la pantalla funcione.
 - **Fuente:** extender la 5×7 con glifos compuestos de 10 filas = 3 filas de cabeza (acento A,
   acento B, fila en blanco) + 7 filas base para `Á É Í Ó Ú Ü Ñ`; `¿`/`¡` como glifos 7 filas
   espejados de `?`/`!`. `_draw_text` alinea las 7 filas base en `y` (las compuestas se dibujan

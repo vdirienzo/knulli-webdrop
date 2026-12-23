@@ -249,9 +249,10 @@ On the console:
 ```
 
 The installer prints each step and ends with the base address
-`http://<console>:8080/`. It does **not** start the server or print a PIN: open
-Tools → KNULLI WebDrop on the console to start the server, see the QR code and,
-if enabled, the PIN. Closing that screen stops the server.
+`http://<console>:<configured port>/` (default port `8080`). It does **not**
+start the server or print a PIN: open Tools → KNULLI WebDrop on the console to
+start the server, see the QR code and, if enabled, the PIN. Closing that screen
+stops the server.
 
 When something fails it prints a line that starts with `ERROR:` and stops.
 
@@ -494,8 +495,9 @@ and a `Retry-After` header. The static page is served with
   old `kw_token` cookies are ignored. `POST /api/login` answers
   `400 auth_disabled`; `POST /api/logout` is an idempotent no-op that clears old
   cookies.
-- **PIN on:** every route except `/healthz`, `/api/auth`, `/api/login` and the
-  public page/static assets requires a valid `kw_session` cookie; otherwise
+- **PIN on:** every route except `/healthz`, `/api/auth`, `/api/login`,
+  `/api/logout` and the public page/static assets requires a valid `kw_session`
+  cookie; otherwise
   `401 unauthorized`, or `401 session_expired` for an invalid/expired session.
   Sessions are random 256-bit tokens stored only as SHA-256 hashes in memory
   (max 32, 12 h inactivity expiry), multi-device allowed, revoked by logout or
@@ -520,7 +522,7 @@ and a `Retry-After` header. The static page is served with
 | `POST /api/classify` | JSON exactly one of `names: ["Game.nes", ...]` (legacy) or `files: [...]` | `{"results": [...]}` aligned by index |
 | `PUT /api/upload?name=<n>&system=<id\|auto>&overwrite=<0\|1>` | raw file bytes | `201 {"name", "system", "confidence", "reason", "reason_code", "reason_params", "candidates", "warnings", "warnings_meta", "size", "es"}` |
 | `POST /api/move` | JSON `{"name", "from", "to"}` (max 64 KiB) | `200 {"name", "system", "es"}` |
-| `POST /api/refresh` | — | `200 {"ok": true}`, or `502` when EmulationStation does not answer |
+| `POST /api/refresh` | JSON `{}` | `200 {"ok": true}`, or `502` when EmulationStation does not answer |
 
 Anything else answers `404` with a JSON error.
 
@@ -557,6 +559,8 @@ Upload answers:
 | `413` | Body larger than 16 GiB |
 | `415` | JSON endpoint called without `Content-Type: application/json` |
 | `422` | `system=auto` and the file could not be classified (`"unknown": true` + candidates); choose a system and re-upload |
+| `500` | Unexpected internal error (`server.internal_error`) |
+| `503` | Server closing, too many concurrent requests (`server.overloaded`), or upload closing (`server.upload_closing`) |
 | `507` | Not enough free space (`"free_bytes"` in the answer) |
 
 `es` in upload/move/refresh answers tells whether EmulationStation accepted the
@@ -654,10 +658,11 @@ are passed to the app, for example `./run.sh --check` or `./run.sh --screen`
 Equivalent manual command:
 
 ```sh
-mkdir -p roms state
+mkdir -p roms state run
 sed "s#/userdata/roms#$PWD/roms#" tests/fixtures/es_systems.cfg > es_systems.local.cfg
 python3 -m knulli_webdrop --roms "$PWD/roms" --state-dir "$PWD/state" \
-    --es-systems "$PWD/es_systems.local.cfg" --no-es --port 8080
+    --es-systems "$PWD/es_systems.local.cfg" --runtime-dir "$PWD/run" \
+    --log-file "$PWD/knulli-webdrop.log" --no-es --port 8080
 ```
 
 `--no-es` keeps the app from talking to EmulationStation, and `--roms`,

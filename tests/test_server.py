@@ -1867,6 +1867,95 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(list(self.roms.rglob("*")), [])
         self.assertEqual(list(self.staging.iterdir()) if self.staging.exists() else [], [])
 
+    def test_idle_keepalive_connections_do_not_use_active_slots(self):
+        self.start()
+        port = self.server.server_address[1]
+        connections = []
+        try:
+            for _ in range(self.server.max_clients):
+                connection = http.client.HTTPConnection(
+                    "127.0.0.1", port, timeout=5
+                )
+                connections.append(connection)
+                connection.request("GET", "/api/status")
+                response = connection.getresponse()
+                body = json.loads(response.read().decode("utf-8"))
+                self.assertEqual(response.status, 200, body)
+            self.assertEqual(len(connections), self.server.max_clients)
+            self.assertGreaterEqual(
+                self.server.connection_count, self.server.max_clients
+            )
+            self.assertEqual(self.server.active_count, 0)
+            self.assertTrue(self.server.wait_idle(0.1))
+            status, _, body = self.call("GET", "/api/status")
+            self.assertEqual(status, 200, body)
+            self.assertIn("free_bytes", body)
+            status, _, body = self.call("GET", "/api/systems")
+            self.assertEqual(status, 200, body)
+        finally:
+            for connection in connections:
+                connection.close()
+        self.assertTrue(self.server.wait_idle(2.0))
+        self.assertEqual(self.server.active_count, 0)
+
+    def test_active_request_cap_returns_localized_503(self):
+        self.start()
+        port = self.server.server_address[1]
+        sockets = []
+        try:
+            for _ in range(self.server.max_clients):
+                sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+                sockets.append(sock)
+                sock.sendall(
+                    (
+                        "PUT /api/upload?name=Game.nes&system=auto HTTP/1.1\r\n"
+                        f"Host: 127.0.0.1:{port}\r\n"
+                        "Content-Length: 100000\r\n"
+                        "Connection: close\r\n"
+                        "\r\n"
+                    ).encode("ascii")
+                    + b"x" * 1000
+                )
+            deadline = time.monotonic() + 2
+            while (
+                time.monotonic() < deadline
+                and self.server.active_count < self.server.max_clients
+            ):
+                time.sleep(0.005)
+            self.assertEqual(
+                self.server.active_count, self.server.max_clients
+            )
+            self.assertFalse(self.server.wait_idle(0.05))
+            status, headers, body = self.call("GET", "/api/status")
+            self.assertEqual(status, 503)
+            self.assertEqual(body["code"], "server.overloaded")
+            self.assertEqual(body["error"], "Demasiadas conexiones. Inténtalo de nuevo.")
+            self.assertEqual(body["params"], {})
+            self.assertEqual(headers.get("Connection"), "close")
+            self.assertEqual(headers.get("Content-Language"), "es")
+            self.assert_common_headers(headers)
+        finally:
+            for sock in sockets:
+                sock.close()
+        self.assertTrue(self.server.wait_idle(2.0))
+        self.assertEqual(self.server.active_count, 0)
+        self.assertEqual(list(self.roms.rglob("*")), [])
+        self.assertEqual(list(self.staging.iterdir()) if self.staging.exists() else [], [])
+
+    def test_missing_state_dir_status_and_upload(self):
+        missing_state = self.tmp / "missing" / "state"
+        self.assertFalse(missing_state.exists())
+        settings = replace(self.settings, state_dir=missing_state)
+        self.start(settings=settings)
+        status, _, body = self.call("GET", "/api/status")
+        self.assertEqual(status, 200, body)
+        self.assertIsInstance(body["free_bytes"], int)
+        self.assertGreaterEqual(body["free_bytes"], 0)
+        status, _, body = self.upload("Game.nes", b"data")
+        self.assertEqual(status, 201, body)
+        self.assertEqual((self.roms / "nes" / "Game.nes").read_bytes(), b"data")
+        self.assertTrue((missing_state / "staging").is_dir())
+
 
 if __name__ == "__main__":
     unittest.main()

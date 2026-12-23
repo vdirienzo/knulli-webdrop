@@ -324,6 +324,21 @@ class StorageTests(unittest.TestCase):
     def test_free_bytes_is_positive(self):
         self.assertGreater(free_bytes(self.root), 0)
 
+    def test_free_bytes_falls_back_to_existing_ancestor(self):
+        missing = self.root / "missing" / "nested" / "state"
+        self.assertFalse(missing.exists())
+        self.assertEqual(free_bytes(missing), free_bytes(self.root))
+        self.assertGreater(free_bytes(missing), 0)
+
+    def test_free_bytes_propagates_other_os_errors(self):
+        missing = self.root / "missing"
+        with mock.patch(
+            "knulli_webdrop.storage.os.statvfs",
+            side_effect=PermissionError("denied"),
+        ):
+            with self.assertRaises(PermissionError):
+                free_bytes(missing)
+
 
 if __name__ == "__main__":
     unittest.main()

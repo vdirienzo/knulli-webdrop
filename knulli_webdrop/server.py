@@ -239,11 +239,12 @@ def _load_static() -> dict[str, tuple[bytes, str]]:
 
 
 class WebDropServer(ThreadingHTTPServer):
-    """Threaded HTTP server with a small cap on concurrent requests."""
+    """Threaded HTTP server with caps on active requests and connections."""
 
     daemon_threads = True
     request_queue_size = 16
     max_clients = 8
+    max_connections = 64
     block_on_close = False
 
     def __init__(self, settings, table, classifier, storage, es, config, auth):
@@ -259,12 +260,34 @@ class WebDropServer(ThreadingHTTPServer):
         self.static = _load_static()
         self._active = 0
         self._active_cond = threading.Condition(threading.Lock())
+        self._connections = 0
+        self._connections_lock = threading.Lock()
         super().__init__((settings.host, settings.port), WebDropHandler)
 
     @property
     def active_count(self) -> int:
         with self._active_cond:
             return self._active
+
+    @property
+    def connection_count(self) -> int:
+        with self._connections_lock:
+            return self._connections
+
+    def begin_request(self) -> bool:
+        """Reserve one active request slot; return False when at capacity."""
+        with self._active_cond:
+            if self._active >= self.max_clients:
+                return False
+            self._active += 1
+            return True
+
+    def end_request(self) -> None:
+        """Release an active request slot and wake ``wait_idle`` waiters."""
+        with self._active_cond:
+            if self._active > 0:
+                self._active -= 1
+            self._active_cond.notify_all()
 
     def wait_idle(self, timeout: float) -> bool:
         """Wait up to ``timeout`` seconds for active requests to finish."""
@@ -278,11 +301,11 @@ class WebDropServer(ThreadingHTTPServer):
             return True
 
     def process_request(self, request, client_address):
-        with self._active_cond:
-            if self._active >= self.max_clients:
+        with self._connections_lock:
+            if self._connections >= self.max_connections:
                 overloaded = True
             else:
-                self._active += 1
+                self._connections += 1
                 overloaded = False
         if overloaded:
             self._answer_overloaded(request)
@@ -291,18 +314,16 @@ class WebDropServer(ThreadingHTTPServer):
         try:
             super().process_request(request, client_address)
         except BaseException:
-            with self._active_cond:
-                self._active -= 1
-                self._active_cond.notify_all()
+            with self._connections_lock:
+                self._connections -= 1
             raise
 
     def process_request_thread(self, request, client_address):
         try:
             super().process_request_thread(request, client_address)
         finally:
-            with self._active_cond:
-                self._active -= 1
-                self._active_cond.notify_all()
+            with self._connections_lock:
+                self._connections -= 1
 
     @staticmethod
     def _answer_overloaded(request):
@@ -444,32 +465,41 @@ class WebDropHandler(BaseHTTPRequestHandler):
         return self._compute_locale(self._parse_query())
 
     def _handle(self, method):
-        try:
-            self._begin_request()
-            self._dispatch(method)
-        except _ApiError as error:
-            self._send_api_error(error)
-        except (BrokenPipeError, ConnectionResetError):
+        if not self.server.begin_request():
             self.close_connection = True
-        except Exception as error:
-            # A handler must never raise: log one line, then answer a JSON 500.
-            message = str(error).replace("\r", " ").replace("\n", " ")
+            self._query = self._parse_query()
+            self._locale = self._compute_locale(self._query)
+            self._send_api_error(_ApiError(503, "server.overloaded", close=True))
+            return
+        try:
             try:
-                sys.stderr.write(
-                    f"knulli-webdrop: {type(error).__name__}: {message}\n"
+                self._begin_request()
+                self._dispatch(method)
+            except _ApiError as error:
+                self._send_api_error(error)
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+            except Exception as error:
+                # A handler must never raise: log one line, then answer a JSON 500.
+                message = str(error).replace("\r", " ").replace("\n", " ")
+                try:
+                    sys.stderr.write(
+                        f"knulli-webdrop: {type(error).__name__}: {message}\n"
+                    )
+                except OSError:
+                    pass
+                locale = self._current_locale()
+                self._json(
+                    500,
+                    {
+                        "error": i18n.translate(locale, "server.internal_error"),
+                        "code": "server.internal_error",
+                        "params": {},
+                    },
+                    close=True,
                 )
-            except OSError:
-                pass
-            locale = self._current_locale()
-            self._json(
-                500,
-                {
-                    "error": i18n.translate(locale, "server.internal_error"),
-                    "code": "server.internal_error",
-                    "params": {},
-                },
-                close=True,
-            )
+        finally:
+            self.server.end_request()
 
     def _send(self, status, body=b"", content_type=None, extra_headers=(), csp=False):
         try:

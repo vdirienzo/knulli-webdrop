@@ -67,9 +67,21 @@ def safe_name(name: str) -> str:
 
 
 def free_bytes(path: Path) -> int:
-    """Bytes still available on the filesystem that holds `path`."""
-    stats = os.statvfs(path)
-    return stats.f_bavail * stats.f_frsize
+    """Bytes still available on the filesystem that holds `path`.
+
+    When ``path`` (or some of its parents) does not exist yet, fall back to the
+    nearest existing ancestor directory. Other OS errors propagate.
+    """
+    candidate = Path(path)
+    while True:
+        try:
+            stats = os.statvfs(candidate)
+            return stats.f_bavail * stats.f_frsize
+        except (FileNotFoundError, NotADirectoryError):
+            parent = candidate.parent
+            if parent == candidate:
+                raise
+            candidate = parent
 
 
 def find_existing(directory: Path, name: str) -> str | None:

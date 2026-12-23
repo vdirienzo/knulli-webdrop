@@ -755,6 +755,13 @@ class ZipJsTests(unittest.TestCase):
                 "too_large",
             ),
             "too_many_5001": (build_zip([f"f{i}.bin" for i in range(5001)]), "too_many"),
+            "corrupt_after_too_many": (
+                build_zip(
+                    [f"f{i}.bin" for i in range(5001)]
+                    + [{"name": "bad.bin", "extra": bad_tlv}]
+                ),
+                "corrupt",
+            ),
         }
 
         paths = {}

@@ -472,6 +472,7 @@
     var cdEnd = startDir + cdSize;
     var cursor = createCursor(file, startDir, cdSize, options.chunkSize);
     var rawCount = 0;
+    var tooMany = false;
     var encrypted = false;
     var tooLarge = false;
     var totalNameBytes = 0;
@@ -502,8 +503,9 @@
       var extra = await cursor.read(extraLen);
       cursor.skip(commentLen);
       rawCount += 1;
-      if (rawCount > options.maxEntries) {
-        return { tooMany: true };
+      var beyondLimit = rawCount > options.maxEntries;
+      if (beyondLimit) {
+        tooMany = true;
       }
 
       var name;
@@ -520,6 +522,10 @@
       };
       parseExtraFields(extra, crc32(rawName), state);
       name = sanitizeNul(state.name);
+
+      if (beyondLimit) {
+        continue;
+      }
 
       var nameBytes = utf8ByteLength(name);
       if (nameBytes > options.maxNameBytes) {
@@ -543,7 +549,7 @@
     }
 
     return {
-      tooMany: false,
+      tooMany: tooMany,
       rawCount: rawCount,
       encrypted: encrypted,
       tooLarge: tooLarge,

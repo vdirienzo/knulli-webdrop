@@ -958,6 +958,19 @@
     state.online = false;
     state.uploading = false;
     state.uploadBatch = null;
+    const interrupted = { key: 'ui.row.check_interrupted' };
+    for (const row of state.rows.slice()) {
+      if (row.removed) continue;
+      if (row.state === 'clasificando' || row.previewState === 'parsing') {
+        if (row.previewState !== 'done') row.previewState = 'none';
+        failRow(row, interrupted, {
+          kind: 'classify',
+          retry: () => retryClassify(row),
+        });
+      }
+    }
+    failPendingClassify(interrupted);
+    cancelQueuedPreviews();
     ui.connectionBanner.hidden = false;
     ui.bannerRetry.disabled = false;
     ui.bannerRetry.textContent = t('ui.common.retry');
@@ -1603,6 +1616,10 @@
       || state.activeUploads > 0 || state.movingCount > 0;
   }
 
+  function canAddFiles() {
+    return state.online && state.sessionValid && state.loggedIn && state.currentView === 'app';
+  }
+
   function isRowLocked(row) {
     return globalLocked() || row.state === 'subiendo' || row.state === 'moviendo';
   }
@@ -2030,8 +2047,10 @@
     });
     const moveCompanionBtn = makeAction('move-companion', 'btn btn-ghost', () => {
       const mismatch = companionMismatch(row);
-      if (!mismatch || globalLocked()) return;
-      moveRow(row, mismatch.system, { pickedByUser: false });
+      if (!mismatch || !mismatch.row || isRowLocked(mismatch.row)) return;
+      const target = row.decision.system;
+      if (!target || target === mismatch.row.decision.system) return;
+      moveRow(mismatch.row, target, { pickedByUser: false });
     });
 
     article.append(head, plate, status, reasons, note, linked, progress, actions);
@@ -2175,6 +2194,7 @@
       ? '—'
       : t('ui.free_space', { size: formatBytes(state.freeBytes) });
     ui.openSettings.disabled = !state.online || state.loggingOut || state.currentView !== 'app';
+    ui.chooseFiles.disabled = !canAddFiles();
   }
 
   function updateBayTitle() {
@@ -2820,11 +2840,11 @@
         }
       });
       if (!isRowAlive(row, token)) return;
-      row.previewState = 'done';
       if (row.state === 'error') {
         renderRow(row);
         return;
       }
+      row.previewState = 'done';
       if (!state.sessionValid) {
         failRow(row, { key: 'ui.row.session_expired' }, {
           kind: 'classify',
@@ -2861,6 +2881,7 @@
   }
 
   function addFiles(fileList) {
+    if (!canAddFiles()) return;
     const files = Array.from(fileList || []).filter((file) => file && typeof file.name === 'string');
     if (!files.length) return;
     const newRows = files.map(createRow);
@@ -3039,6 +3060,8 @@
     const finalSystem = data.system || row.choice.system || previous.system || null;
     const confidence = data.confidence || 'certain';
     const warnings = resultWarningDescriptors(data);
+    const warningCodes = (Array.isArray(data.warnings_meta) ? data.warnings_meta : [])
+      .map((item) => item && item.code).filter(Boolean);
     if (data.es === false && state.esEnabled && !warnings.some((w) => w.key === 'ui.es.unavailable')) {
       warnings.push({ key: 'ui.es.unavailable' });
     }
@@ -3049,8 +3072,7 @@
       reasonCode: data.reason_code || null,
       reasonParams: data.reason_params || null,
       warnings,
-      warningCodes: (Array.isArray(data.warnings_meta) ? data.warnings_meta : [])
-        .map((item) => item && item.code).filter(Boolean),
+      warningCodes,
       candidates: Array.isArray(data.candidates) ? data.candidates.slice() : (finalSystem ? [finalSystem] : []),
       previewed: false,
       source: 'server',
@@ -3080,7 +3102,8 @@
         params: { system: displayName(finalSystem), preview: displayName(previousSystem) },
       };
     }
-    row.state = confidence === 'ambiguous' ? 'revisar' : 'guardado';
+    const archiveWarning = warningCodes.some((code) => typeof code === 'string' && code.startsWith('archive.'));
+    row.state = confidence === 'ambiguous' || archiveWarning ? 'revisar' : 'guardado';
     renderRow(row);
     afterPlacement(row);
     refreshChrome();
@@ -3145,12 +3168,37 @@
     }
   }
 
+  async function moveLinkedCompanions(row, target) {
+    if (!row || !row.placed) return;
+    for (const other of linkedRows(row)) {
+      if (!other || other === row || other.removed) continue;
+      if (!other.placed || !other.decision) continue;
+      if (other.userChosen) continue;
+      if (!['guardado', 'revisar'].includes(other.state)) continue;
+      if (isRowBusy(other)) continue;
+      if (other.decision.system === target) continue;
+      if (!state.online || state.loggingOut) break;
+      await moveRow(other, target, {
+        pickedByUser: false,
+        internal: true,
+        propagate: false,
+      });
+    }
+  }
+
   async function moveRow(row, target, options = {}) {
     if (!row || row.removed || !row.placed) return;
     if (!target || !state.systemById.has(target)) return;
     if (target === row.decision.system) return;
-    if (isRowLocked(row) || !state.online || state.loggingOut) return;
+    if (!state.online || state.loggingOut) return;
+    const internal = Boolean(options.internal);
+    if (internal) {
+      if (isRowBusy(row)) return;
+    } else if (isRowLocked(row)) {
+      return;
+    }
     const pickedByUser = options.pickedByUser !== false;
+    const propagate = options.propagate !== false && !internal;
     const sourceSystem = row.decision.system;
     state.movingCount += 1;
     row.state = 'moviendo';
@@ -3208,6 +3256,9 @@
       row.note = null;
       announce(t('ui.live.moved', { file: row.name, system: displayName(finalSystem) }));
       afterPlacement(row);
+      if (propagate) {
+        await moveLinkedCompanions(row, finalSystem);
+      }
     } catch (error) {
       failure = error;
       if (error && error.status === 401) {
@@ -3318,7 +3369,7 @@
 
   function pickerSuggestions(row) {
     if (!row.decision) return [];
-    if (isArchiveExt(row.ext) && row.decision.source !== 'entries') return [];
+    if (isArchiveExt(row.ext) && row.decision.source !== 'entries' && row.decision.source !== 'server') return [];
     return Array.isArray(row.decision.candidates) ? row.decision.candidates.slice() : [];
   }
 
@@ -3912,7 +3963,10 @@
     state.refreshStatus = null;
     renderSettingsDynamic();
     try {
-      await apiFetch('/api/refresh', { method: 'POST' });
+      await apiFetch('/api/refresh', {
+        method: 'POST',
+        jsonBody: {},
+      });
       state.refreshStatus = { key: 'ui.settings.refresh_done' };
       state.refreshing = false;
       renderSettingsDynamic();
@@ -4002,15 +4056,17 @@
 
     ui.chooseFiles.addEventListener('click', (event) => {
       event.stopPropagation();
+      if (!canAddFiles()) return;
       ui.fileInput.click();
     });
     ui.bay.addEventListener('click', (event) => {
       if (event.target && event.target.closest && event.target.closest('#choose-files')) return;
       if (event.target === ui.fileInput) return;
+      if (!canAddFiles()) return;
       ui.fileInput.click();
     });
     ui.fileInput.addEventListener('change', () => {
-      addFiles(Array.from(ui.fileInput.files || []));
+      if (canAddFiles()) addFiles(Array.from(ui.fileInput.files || []));
       ui.fileInput.value = '';
     });
 
@@ -4020,6 +4076,7 @@
     );
     ui.bay.addEventListener('dragenter', (event) => {
       if (!isFileDrag(event)) return;
+      if (!canAddFiles()) return;
       event.preventDefault();
       dragDepth += 1;
       ui.bay.classList.add('is-dragging');
@@ -4027,6 +4084,7 @@
     });
     ui.bay.addEventListener('dragover', (event) => {
       if (!isFileDrag(event)) return;
+      if (!canAddFiles()) return;
       event.preventDefault();
       if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
     });
@@ -4044,6 +4102,7 @@
       dragDepth = 0;
       ui.bay.classList.remove('is-dragging');
       updateBayTitle();
+      if (!canAddFiles()) return;
       addFiles(filesFromDrop(event.dataTransfer));
     });
     window.addEventListener('dragover', (event) => {

@@ -95,6 +95,8 @@ class MockState:
         self.uploads: list[dict] = []
         self.moves: list[dict] = []
         self.refresh_requests = 0
+        self.refresh_content_types: list[str] = []
+        self.refresh_bodies: list[dict] = []
         self.status_requests = 0
         self.auth_requests = 0
         self.logout_requests = 0
@@ -328,7 +330,21 @@ class MockHandler(BaseHTTPRequestHandler):
         if path == "/api/refresh":
             if not self._require_auth():
                 return
+            content_type = self.headers.get("Content-Type", "")
+            if content_type.split(";")[0] != "application/json":
+                self._json(
+                    415,
+                    {"error": "Tipo de contenido no admitido.", "code": "server.unsupported_media_type"},
+                )
+                return
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except ValueError:
+                self._json(400, {"error": "bad json", "code": "server.invalid_json"})
+                return
             state.refresh_requests += 1
+            state.refresh_content_types.append(content_type)
+            state.refresh_bodies.append(payload)
             if state.refresh_fail:
                 self._json(
                     502,
@@ -1814,6 +1830,22 @@ class WebChromeTests(unittest.TestCase):
                 self.assertIn("Elige uno y vuelve a subir", pack_card["note"])
                 cdp.evaluate("document.querySelectorAll('#rows .card')[1].querySelector('.system-plate').click(); true")
                 cdp.wait_js("document.getElementById('system-picker').open")
+                pack_suggestions = cdp.evaluate(
+                    """(() => {
+                        const groups = Array.from(document.querySelectorAll('#system-listbox .opt-group'));
+                        const suggested = groups.find((group) => (
+                            group.querySelector('.opt-group-label')?.textContent.includes('Sugeridos')
+                        ));
+                        return {
+                            labels: groups.map((group) => group.querySelector('.opt-group-label')?.textContent || ''),
+                            suggested: suggested
+                                ? Array.from(suggested.querySelectorAll('[role="option"]')).map((node) => node.dataset.value)
+                                : [],
+                        };
+                    })()"""
+                )
+                self.assertIn("Sugeridos", pack_suggestions["labels"])
+                self.assertEqual(pack_suggestions["suggested"], ["nes", "snes"])
                 cdp.evaluate(
                     """(() => {
                         const input = document.getElementById('system-search');
@@ -2188,6 +2220,258 @@ class WebChromeTests(unittest.TestCase):
                     cdp.evaluate("document.querySelectorAll('#rows .card')[1].querySelector('.row-note').textContent"),
                 )
                 cdp.assert_clean(allow_network=True)
+
+    def test_refresh_list_posts_json_contract(self):
+        state = MockState()
+        with mock_server(state) as url:
+            with chrome_browser(url) as cdp:
+                cdp.wait_js("!document.getElementById('app').hidden")
+                cdp.evaluate("document.getElementById('open-settings').click(); true")
+                cdp.wait_js("document.getElementById('settings-dialog').open")
+                cdp.evaluate("document.getElementById('refresh-list').click(); true")
+                cdp.wait_js("document.getElementById('refresh-status').textContent.includes('Lista de juegos actualizada')")
+                self.assertGreaterEqual(state.refresh_requests, 1)
+                self.assertEqual(state.refresh_bodies[-1], {})
+                self.assertTrue(state.refresh_content_types[-1].startswith("application/json"))
+                cdp.assert_clean()
+
+    def test_mid_session_offline_fails_pending_work_and_blocks_add_until_reconnect(self):
+        state = MockState()
+        zip_data = _make_zip({"Held.nes": b"rom"})
+        with mock_server(state) as url:
+            with chrome_browser(url) as cdp:
+                cdp.wait_js("!document.getElementById('app').hidden")
+                cdp.evaluate(
+                    """(() => {
+                        window.__inspectCalls = 0;
+                        window.__pendingInspect = [];
+                        window.KWZip.inspect = function () {
+                            window.__inspectCalls += 1;
+                            if (window.__inspectCalls <= 2) {
+                                return new Promise((resolve) => { window.__pendingInspect.push(resolve); });
+                            }
+                            return Promise.resolve({ok: true, entries: ["Held.nes"], totalEntries: 1});
+                        };
+                        return true;
+                    })()"""
+                )
+                self.add_file(cdp, "Held1.zip", zip_data)
+                self.add_file(cdp, "Held2.zip", zip_data)
+                self.add_file(cdp, "Held3.zip", zip_data)
+                self.wait_row_count(cdp, 3)
+                cdp.wait_js("window.__inspectCalls === 2")
+                cdp.evaluate("document.getElementById('open-settings').click(); true")
+                cdp.wait_js("document.getElementById('settings-dialog').open")
+                state.offline = True
+                cdp.evaluate(
+                    "document.querySelector('#settings-dialog input[name=\"settings-theme\"][value=\"matrix\"]').click(); true"
+                )
+                cdp.wait_js("!document.getElementById('connection-banner').hidden")
+                cdp.wait_js(
+                    "Array.from(document.querySelectorAll('#rows .card')).every((card) => card.dataset.state === 'error')"
+                )
+                offline = cdp.evaluate(
+                    """(() => {
+                        const cards = Array.from(document.querySelectorAll('#rows .card'));
+                        return {
+                            states: cards.map((card) => card.dataset.state),
+                            statuses: cards.map((card) => card.querySelector('.row-state-text').textContent),
+                            reasons: cards.map((card) => card.querySelector('.row-reasons').textContent),
+                            retries: cards.map((card) => !card.querySelector('[data-action="retry"]').hidden),
+                            chooseDisabled: document.getElementById('choose-files').disabled,
+                            uploadDisabled: document.getElementById('upload').disabled,
+                            clearDisabled: document.getElementById('clear-tray').disabled,
+                        };
+                    })()"""
+                )
+                self.assertEqual(offline["states"], ["error", "error", "error"])
+                for status, reason, retry in zip(offline["statuses"], offline["reasons"], offline["retries"]):
+                    self.assertEqual(status, "No se pudo comprobar")
+                    self.assertIn("Comprueba la conexión", reason)
+                    self.assertTrue(retry)
+                self.assertTrue(offline["chooseDisabled"])
+                self.assertTrue(offline["uploadDisabled"])
+                self.assertTrue(offline["clearDisabled"])
+                # In-flight previews finishing after the network loss must not re-enter classify.
+                cdp.evaluate(
+                    """(() => {
+                        const resolvers = window.__pendingInspect || [];
+                        window.__pendingInspect = [];
+                        for (const resolve of resolvers) {
+                            resolve({ok: true, entries: ["Held.nes"], totalEntries: 1});
+                        }
+                        return true;
+                    })()"""
+                )
+                time.sleep(0.15)
+                self.assertEqual(state.classify_requests, [])
+                self.assertEqual(
+                    cdp.evaluate("Array.from(document.querySelectorAll('#rows .card')).map((card) => card.dataset.state)"),
+                    ["error", "error", "error"],
+                )
+                # Adding files while offline is rejected through every entry point.
+                cdp.evaluate(
+                    """(() => {
+                        window.__pickerClicks = 0;
+                        const input = document.getElementById('file-input');
+                        input.click = () => { window.__pickerClicks += 1; };
+                        const transfer = new DataTransfer();
+                        transfer.items.add(new File(["x"], "Offline.nes", {type: "application/octet-stream"}));
+                        input.files = transfer.files;
+                        input.dispatchEvent(new Event("change", {bubbles: true}));
+                        document.getElementById('bay').click();
+                        document.getElementById('choose-files').click();
+                        const drop = new Event("drop", {bubbles: true, cancelable: true});
+                        const dropTransfer = new DataTransfer();
+                        dropTransfer.items.add(new File(["x"], "Dropped.nes", {type: "application/octet-stream"}));
+                        Object.defineProperty(drop, "dataTransfer", {value: dropTransfer});
+                        document.getElementById('bay').dispatchEvent(drop);
+                        return true;
+                    })()"""
+                )
+                self.assertEqual(cdp.evaluate("document.querySelectorAll('#rows .card').length"), 3)
+                self.assertEqual(cdp.evaluate("window.__pickerClicks"), 0)
+                # Reconnect restores controls and the retry closure re-parses and classifies.
+                state.offline = False
+                cdp.evaluate("document.getElementById('banner-retry').click(); true")
+                cdp.wait_js("document.getElementById('connection-banner').hidden")
+                cdp.wait_js("!document.getElementById('choose-files').disabled")
+                cdp.evaluate("document.querySelector('#rows .card [data-action=\"retry\"]').click(); true")
+                self.wait_row_state(cdp, "listo", 0)
+                self.assertEqual(cdp.evaluate("window.__inspectCalls"), 3)
+                self.assertEqual(len(state.classify_requests), 1)
+                self.assertEqual(state.classify_requests[-1]["files"][0].get("entries"), ["Held.nes"])
+                self.assertTrue(cdp.evaluate("!document.getElementById('upload').disabled"))
+                self.assertTrue(cdp.evaluate("!document.getElementById('clear-tray').disabled"))
+                self.add_file(cdp, "After.nes")
+                self.wait_row_count(cdp, 4)
+                self.wait_row_state(cdp, "listo", 3)
+                cdp.assert_clean(allow_network=True)
+
+    def test_placed_linked_companions_move_sequentially_and_move_companion(self):
+        state = MockState()
+        move_log: list[dict] = []
+        active_moves = {"now": 0, "max": 0}
+        lock = threading.Lock()
+
+        def classify_hook(items, mock_state):
+            results = []
+            for item in items:
+                name = item.get("name", "")
+                if name.endswith(".cue") and name in ("Auto.cue", "Manual.cue"):
+                    results.append(
+                        _decision(name, "snes", "certain", "classify.single_owner",
+                                  {"system": "Super Nintendo", "ext": "cue"},
+                                  "Solo Super Nintendo acepta .cue.", ["snes"])
+                    )
+                elif name.endswith(".bin") and name in ("Auto.bin", "Manual.bin"):
+                    results.append(
+                        _decision(name, "psx", "certain", "classify.single_owner",
+                                  {"system": "PlayStation", "ext": "bin"},
+                                  "Solo PlayStation acepta .bin.", ["psx"])
+                    )
+                else:
+                    results.append(default_classify_item(item, mock_state))
+            return results
+
+        state.classify_hook = classify_hook
+
+        def move_func(payload, mock_state):
+            with lock:
+                active_moves["now"] += 1
+                active_moves["max"] = max(active_moves["max"], active_moves["now"])
+                move_log.append({
+                    "name": payload.get("name"),
+                    "from": payload.get("from"),
+                    "to": payload.get("to"),
+                })
+            time.sleep(0.15)
+            with lock:
+                active_moves["now"] -= 1
+            return None
+
+        state.move_func = move_func
+        with mock_server(state) as url:
+            with chrome_browser(url) as cdp:
+                cdp.wait_js("!document.getElementById('app').hidden")
+                for name in ("Auto.cue", "Auto.bin", "Manual.cue", "Manual.bin"):
+                    self.add_file(cdp, name, b"data")
+                self.wait_row_count(cdp, 4)
+                cdp.wait_js(
+                    "Array.from(document.querySelectorAll('#rows .card')).every((card) => card.dataset.state === 'listo')"
+                )
+                cdp.evaluate("document.getElementById('upload').click(); true")
+                cdp.wait_js(
+                    "Array.from(document.querySelectorAll('#rows .card')).every((card) => card.dataset.state === 'guardado')"
+                )
+                plates = cdp.evaluate(
+                    "Array.from(document.querySelectorAll('#rows .card .system-plate')).map((node) => node.textContent)"
+                )
+                self.assertIn("Super Nintendo", plates[0])
+                self.assertIn("PlayStation", plates[1])
+                self.assertIn("Super Nintendo", plates[2])
+                self.assertIn("PlayStation", plates[3])
+                # Moving the cue moves its placed bin companion sequentially.
+                cdp.evaluate("document.querySelectorAll('#rows .card')[0].querySelector('.system-plate').click(); true")
+                cdp.wait_js("document.getElementById('system-picker').open")
+                cdp.evaluate(
+                    """(() => {
+                        const input = document.getElementById('system-search');
+                        input.value = 'gb';
+                        input.dispatchEvent(new Event('input', {bubbles: true}));
+                        return true;
+                    })()"""
+                )
+                cdp.evaluate(
+                    "document.getElementById('system-search').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true})); true"
+                )
+                cdp.wait_js("!document.getElementById('system-picker').open")
+                cdp.wait_js(
+                    """(() => {
+                        const cards = Array.from(document.querySelectorAll('#rows .card')).slice(0, 2);
+                        return cards.every((card) => card.dataset.state === 'guardado'
+                            && card.querySelector('.system-plate').textContent.includes('Game Boy'));
+                    })()"""
+                )
+                self.assertEqual(
+                    [(item["name"], item["from"], item["to"]) for item in move_log],
+                    [("Auto.cue", "snes", "gb"), ("Auto.bin", "psx", "gb")],
+                )
+                self.assertEqual(active_moves["max"], 1)
+                # "Mover también" on Manual.cue moves Manual.bin to the cue's system.
+                companion_ui = cdp.evaluate(
+                    """(() => {
+                        const card = document.querySelectorAll('#rows .card')[2];
+                        const button = card.querySelector('[data-action="move-companion"]');
+                        return {
+                            hidden: button.hidden,
+                            text: button.textContent,
+                            note: card.querySelector('.row-note').textContent,
+                        };
+                    })()"""
+                )
+                self.assertFalse(companion_ui["hidden"])
+                self.assertEqual(companion_ui["text"], "Mover también")
+                self.assertIn("PlayStation", companion_ui["note"])
+                cdp.evaluate(
+                    "document.querySelectorAll('#rows .card')[2].querySelector('[data-action=\"move-companion\"]').click(); true"
+                )
+                cdp.wait_js(
+                    """(() => {
+                        const cards = document.querySelectorAll('#rows .card');
+                        return cards[2].dataset.state === 'guardado'
+                            && cards[3].dataset.state === 'guardado'
+                            && cards[2].querySelector('.system-plate').textContent.includes('Super Nintendo')
+                            && cards[3].querySelector('.system-plate').textContent.includes('Super Nintendo');
+                    })()"""
+                )
+                self.assertEqual(
+                    [(item["name"], item["from"], item["to"]) for item in move_log][-1],
+                    ("Manual.bin", "psx", "snes"),
+                )
+                self.assertEqual(len(move_log), 3)
+                self.assertEqual(active_moves["max"], 1)
+                cdp.assert_clean()
 
     def test_many_systems_picker_bounded_and_fast(self):
         systems = list(DEFAULT_SYSTEMS)
